@@ -14,6 +14,11 @@ if (process.argv.includes('--http')) {
     const [{ sharedMonitor }, { HealthMonitor }] = await Promise.all([import('./tools/health.js'), import('./health/monitor.js')])
     sharedMonitor(() => new HealthMonitor({ log: (...a) => console.log(new Date().toISOString(), ...a) })).start()
   }
+  // Bindings (mail, GitHub, X, Reddit) are re-checked about once a day here too, and marked stale where they fail.
+  if (process.env.GREMLIN_SOCIAL !== '0') {
+    const { startSocialChecks } = await import('./social/periodic.js')
+    startSocialChecks((...a) => console.log(new Date().toISOString(), ...a))
+  }
   createHttpServer({ token, deps: { balances: devBalances() } }).listen(port, '127.0.0.1', () => console.log(`gremlin-mcp on http://127.0.0.1:${port}/mcp`))
 } else {
   await createServer({ balances: devBalances() }).connect(new StdioServerTransport())

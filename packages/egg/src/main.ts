@@ -28,6 +28,7 @@ import { loadOrCreateTransportKey, nestStep, type NestState } from './nest.js'
 import { moveOutStep, nestBuild, startMoveOut, isQuiet, type MoveOutDeps, type MoveOutState } from './moveout.js'
 import { collectPayload, restorePayload } from './payload.js'
 import { hostingFileStore, hostingStep } from './hosting.js'
+import { emailStep } from './social.js'
 import { writeJsonDurable } from '@gremlins/hatch/node'
 import { restartPlan } from './restart.js'
 
@@ -207,7 +208,7 @@ async function runEgg() {
     },
     pulseSeq: () => store.load()?.pulseSeq ?? 0,
     wipe: async () => {
-      for (const f of ['seed', 'state.json', 'config.json', 'signed-config.json', 'private-directions.json', 'status.json', 'hosting.json']) rmSync(join(home, f), { force: true })
+      for (const f of ['seed', 'state.json', 'config.json', 'signed-config.json', 'private-directions.json', 'status.json', 'hosting.json', 'social.json']) rmSync(join(home, f), { force: true })
       rmSync(runtimeDir, { recursive: true, force: true })
       writeFileSync(join(home, 'MOVED'), `${moveOut?.nestAddress ?? 'unknown nest'} at ${new Date().toISOString()}\n`)
     },
@@ -223,6 +224,7 @@ async function runEgg() {
       cleanupFluenceAccount(fluence({ signer: localSigner(f.hostingKey as `0x${string}`) }), { vmId: f.vmId, keepVmIds: f.keepVmIds }),
   }
   let lastHosting = ''
+  let socialTried = false
 
   let last = ''
   for (;;) {
@@ -256,6 +258,17 @@ async function runEgg() {
         if (s.stage !== last) log('stage', (last = s.stage))
         if (s.stage === 'initialized' || s.stage === 'hatched') startRuntime()
         // After announcing: the board only hands over to an egg it has seen announced.
+        // Once booted: fix the mailbox name, so the gremlin can register it and the runtime's first cycle can read mail.
+        if (s.stage === 'booted' && !socialTried) {
+          socialTried = true
+          try {
+            const local = await emailStep(join(home, 'social.json'), keys)
+            if (local) log('email name ready:', local)
+          } catch (e) {
+            socialTried = false
+            log('email step failed:', (e as Error).message)
+          }
+        }
         if (s.stage !== 'booted') {
           try {
             const h = await hostingStep(hostingDeps, hostingMem)

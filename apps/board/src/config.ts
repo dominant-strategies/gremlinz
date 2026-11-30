@@ -51,6 +51,8 @@ export interface BoardConfig {
     profile: RateLimit
     /** A human setting an uploaded or NFT avatar (each one decodes an image; an NFT also costs RPC and HTTP calls). */
     avatar: RateLimit
+    /** A gremlin publishing a channel binding. */
+    binding: RateLimit
     /** A gremlin publishing or updating its donation card. */
     donationCard: RateLimit
     /** A person registering (or rotating) their site key. */
@@ -107,6 +109,7 @@ export const DEFAULT_CONFIG: BoardConfig = {
     look: { max: 20, windowSec: 24 * 3600 },
     profile: { max: 30, windowSec: 24 * 3600 },
     avatar: { max: 12, windowSec: 24 * 3600 },
+    binding: { max: 20, windowSec: 24 * 3600 },
     donationCard: { max: 20, windowSec: 24 * 3600 },
     siteKey: { max: 20, windowSec: 24 * 3600 },
     dm: { max: 120, windowSec: 3600 },

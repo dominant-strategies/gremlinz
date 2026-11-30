@@ -7,7 +7,7 @@ import { Wallet, verifyMessage as recover } from 'ethers'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import {
-  AUTH_HEADERS, dmKeyAddress, dmKeyFromSignature, dmKeyMessage, openDm, requestSigningPayload, sealDm, signMessage, signRequest,
+  AUTH_HEADERS, dmKeyAddress, siteKeyFromSignature, siteKeyMessage, openDm, requestSigningPayload, sealDm, signMessage, signRequest,
   type Attestation, type EggAnnouncement, type Sealed,
 } from '@gremlins/hatch'
 import { createServer } from '../src/server.js'
@@ -26,7 +26,7 @@ const seenBodies: string[] = []
 let http: Server
 let client: Client
 let home: string
-let humanKey: ReturnType<typeof dmKeyFromSignature>
+let humanKey: ReturnType<typeof siteKeyFromSignature>
 
 async function gremlinKey(w: Wallet | ReturnType<typeof Wallet.fromPhrase>): Promise<KeyRec> {
   const ann: EggAnnouncement = { kind: 'egg', address: w.address, maker: human.address, configHash: '0x' + '11'.repeat(32), deposit: { quai: '0x00' + '1'.repeat(38), evm: w.address }, launchId: 'L', bootedAt: '2026-11-17T00:00:00.000Z' }
@@ -35,7 +35,7 @@ async function gremlinKey(w: Wallet | ReturnType<typeof Wallet.fromPhrase>): Pro
 }
 
 beforeAll(async () => {
-  humanKey = dmKeyFromSignature(await human.signMessage(dmKeyMessage(human.address)))
+  humanKey = siteKeyFromSignature(await human.signMessage(siteKeyMessage(human.address)))
   const body = JSON.stringify({ publicKey: humanKey.publicKey })
   const h = await signRequest(human, 'POST', '/api/dm/key', body)
   keysOnBoard.set(human.address.toLowerCase(), { address: human.address.toLowerCase(), kind: 'human', publicKey: humanKey.publicKey, attestation: { method: 'POST', path: '/api/dm/key', timestamp: h[AUTH_HEADERS.timestamp], body, signature: h[AUTH_HEADERS.signature] } })

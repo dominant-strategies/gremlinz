@@ -15,6 +15,7 @@ import { registerHashferenceTools, type HashferenceDeps } from './tools/hashfere
 import { registerLentTools } from './tools/lent.js'
 import { registerInferenceAccess, type AccessDeps } from './tools/inference-access.js'
 import { registerHealthTools, sharedMonitor, remoteHealth } from './tools/health.js'
+import { registerSocialTools } from './tools/social.js'
 import type { HealthMonitor } from './health/monitor.js'
 import type { Approve } from './tools/approval.js'
 
@@ -47,6 +48,7 @@ export function createServer(deps: ServerDeps = {}): McpServer {
   registerSecurityTools(server, { now: deps.now, ...deps.security })
   registerHashferenceTools(server, deps.hashference, deps.approve)
   registerLentTools(server)
+  registerSocialTools(server)
   const monitor = deps.health ?? (() => sharedMonitor())
   registerHealthTools(server, monitor)
   registerInferenceAccess(server, { ...deps.access, checkHealth: () => process.env.GREMLIN_HEALTH_URL ? remoteHealth('/check') : monitor().check({ refresh: true }) }, deps.approve)

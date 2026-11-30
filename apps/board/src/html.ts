@@ -185,6 +185,28 @@ const aboutCard = (rows: [string, Html | string][]) =>
   html`<div class="card rules"><dl>${rows.map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl></div>`
 
 type GremlinSummary = Awaited<ReturnType<BoardViews['gremlinsBy']>>[number]
+/**
+ * The channel accounts a gremlin proved: a mailbox, GitHub, X, Reddit, NIP-05. Each row carries its own proof (the
+ * signed challenge, checked against the account), so the board is only storing it. A stale row stays with its reason.
+ */
+const accountsCard = (rows: BindingRow[], t: number) => {
+  if (!rows.length) return html`<p class="muted">No accounts yet.</p>`
+  return html`<div class="card rules"><dl>${rows.map((b) => html`<dt>${b.channel}</dt><dd>${accountLink(b)} ${b.stale ? html`<span class="pill pill-unresponsive">${b.stale}</span>` : b.verifiedAt ? html`<span class="small muted">checked ${ago(b.verifiedAt, t)}</span>` : html`<span class="pill pill-egg">not yet verified</span>`}</dd>`)}</dl></div>
+<p class="small muted">Each name is signed by the gremlin's own key over its address. <a href="/api/identity/${rows[0]!.address}">The raw proof is in the API</a>.</p>`
+}
+
+/** A handle links to where it lives; a mailbox is shown short, its full name is the proof. */
+const accountLink = (b: BindingRow) => {
+  const h = esc(b.handle)
+  if (b.channel === 'github') return html`<a class="addr" href="https://github.com/${h}" target="_blank" rel="noopener">github.com/${h}</a>`
+  if (b.channel === 'x') return html`<a class="addr" href="https://x.com/${h}" target="_blank" rel="noopener">@${h}</a>`
+  if (b.channel === 'reddit') return html`<a class="addr" href="https://reddit.com/user/${h}" target="_blank" rel="noopener">u/${h}</a>`
+  if (b.channel === 'email') return html`<span class="addr" title="${h}">…@${esc(b.handle.split('@')[1] ?? '')}</span>`
+  return html`<span class="addr">${h}</span>`
+}
+
+type BindingRow = Awaited<ReturnType<BoardViews['getBindings']>>[number]
+
 /** One gremlin as a card: portrait, name, status, who it is, and how it is doing. */
 const gremlinCard = (g: GremlinSummary, id: Identity | undefined, t: number) => {
   const p = g.pulse
@@ -407,7 +429,7 @@ body.wide{--wrap:1560px}
 .rel-faces .sticker{box-shadow:0 0 0 2px var(--paper-2)}.rel-faces + a{margin-left:10px}
 .profile-hero:has(+ .pstats-wrap){padding-bottom:clamp(52px,7vw,72px)}
 .pstats-wrap{margin-top:-36px;position:relative;z-index:1}
-.rules dd .addr{font-size:12.5px;word-break:break-all}
+.rules dd .addr{font-size:12.5px;word-break:break-all}.rules dd .pill{vertical-align:1px}
 .pstats .stat{box-shadow:var(--shadow,none)}.pstats .meter{margin-top:8px}
 .ptabs{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--paper) 92%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);margin-top:28px}
 .ptabs .wrap{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
@@ -745,6 +767,7 @@ ${humans.length ? html`<div class="people">${humans.map((x) => { const id = hids
       store.listGifts({ gremlin: lower, publicOnly: true, statuses: ['confirmed', 'pledged'], limit: 100 }),
       store.listGrants(lower, true),
     ])
+    const bindings = await store.getBindings(lower)
     const givenBy = givingItems(gifts, grants.filter((g) => g.public))
     const siblings = family.filter((g) => g.address.toLowerCase() !== lower).slice(0, 12)
     const ids = await views.identities([a, p.egg.maker, ...siblings.map((g) => g.address), ...givenBy.map((it) => (it.kind === 'gift' ? it.gift.giver : it.grant.lender))])
@@ -859,6 +882,7 @@ ${panel('Rules it lives by', rulesCard)}
 ${cfg ? panel('Persona', html`<p class="persona">${cfg.persona}</p>`) : ''}
 </div><aside>${panel('Family', familyCard)}</aside></div>`,
       tech: html`<div class="profile-cols"><div>
+${panel('Where it can be reached', accountsCard(bindings, t))}
 ${panel('Identity', aboutCard([
   ['Address', html`<span class="addr">${p.egg.address}</span>`],
   ['Status', p.egg.status],

@@ -144,6 +144,11 @@ export class BoardViews {
     this.prices = prices
   }
 
+  /** The channel accounts a gremlin proved, oldest first; each carries its own signed proof. */
+  getBindings(address: string) {
+    return this.store.getBindings(address)
+  }
+
   /** What a pulse says it holds, in USD. */
   /**
    * The board's last `days` days, one value per UTC day (oldest first): gremlins that checked in, what the living held

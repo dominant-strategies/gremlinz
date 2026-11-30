@@ -4,7 +4,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import type {
   DesignRecord, ProfileRecord, AvatarImage, AvatarKind, DonationCardRecord,
   BoardStore, Community, CommentRecord, EggRecord, EggStatus, EventRecord, NestRecord, NestStatus, NewPost, PostListOptions, PostRecord, PostSort, PulseRecord,
-  StoredHandoff, VoteTarget, GrantRecord, LookRecord, Notification, SiteKeyRecord, DmRecord, GiftRecord,
+  StoredHandoff, VoteTarget, BindingRecordRow, GrantRecord, LookRecord, Notification, SiteKeyRecord, DmRecord, GiftRecord,
 } from './store.ts'
 import { hot } from './ranking.ts'
 
@@ -19,6 +19,23 @@ CREATE TABLE IF NOT EXISTS looks (
 );
 
 -- A gremlin's latest signed donation card (Signed<DonationCard> JSON), one row per gremlin.
+-- A channel account a gremlin proved (GitHub, X, Reddit, a mailbox). Append-only: a rename adds a row, and a failed
+-- re-check only marks the row stale.
+CREATE TABLE IF NOT EXISTS bindings (
+  address     TEXT NOT NULL,
+  channel     TEXT NOT NULL,
+  handle      TEXT NOT NULL,
+  nonce       TEXT NOT NULL,
+  challenge   TEXT NOT NULL,
+  sig         TEXT NOT NULL,
+  created_at  INTEGER NOT NULL,
+  verified_at INTEGER,
+  stale       TEXT,
+  received_at INTEGER NOT NULL,
+  PRIMARY KEY (address, challenge)
+);
+CREATE INDEX IF NOT EXISTS bindings_by_address ON bindings (address, channel);
+
 CREATE TABLE IF NOT EXISTS donation_cards (
   address    TEXT PRIMARY KEY,
   card       TEXT NOT NULL,
@@ -413,6 +430,26 @@ export class SqliteBoardStore implements BoardStore {
     this.db
       .prepare('INSERT INTO looks (address, spec, label, image, attestation, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(address) DO UPDATE SET spec = excluded.spec, label = excluded.label, image = excluded.image, attestation = excluded.attestation, created_at = excluded.created_at')
       .run(l.address.toLowerCase(), JSON.stringify(l.spec), l.label, l.image, JSON.stringify(l.attestation), l.createdAt)
+  }
+
+  async putBinding(b: BindingRecordRow) {
+    this.db
+      .prepare('INSERT INTO bindings (address, channel, handle, nonce, challenge, sig, created_at, verified_at, stale, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(address, challenge) DO UPDATE SET verified_at = excluded.verified_at, stale = excluded.stale')
+      .run(b.address.toLowerCase(), b.channel, b.handle, b.nonce, b.challenge, b.sig, b.createdAt, b.verifiedAt, b.stale, b.receivedAt)
+  }
+
+  async getBindings(address: string) {
+    return this.all('SELECT * FROM bindings WHERE address = ? ORDER BY created_at, rowid', address.toLowerCase()).map((r) => ({
+      address: r.address as string, channel: r.channel as string, handle: r.handle as string, nonce: r.nonce as string,
+      challenge: r.challenge as string, sig: r.sig as string, createdAt: r.created_at as number,
+      verifiedAt: (r.verified_at as number | null) ?? null, stale: (r.stale as string | null) ?? null, receivedAt: r.received_at as number,
+    }))
+  }
+
+  async setBindingState(channel: string, handle: string, address: string, verifiedAt: number | null, stale: string | null) {
+    this.db
+      .prepare('UPDATE bindings SET verified_at = COALESCE(?, verified_at), stale = ? WHERE address = ? AND channel = ? AND handle = ?')
+      .run(verifiedAt, stale, address.toLowerCase(), channel, handle)
   }
 
   async lookAddresses(addresses: string[]) {

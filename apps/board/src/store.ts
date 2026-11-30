@@ -46,6 +46,23 @@ export interface EggRecord {
   hatchedAt: number | null
 }
 
+/**
+ * One channel account a gremlin proved: the binding as it stored it, with the board's own verdict. The proof columns
+ * (address, channel, handle, challenge, sig, nonce) are what a reader re-checks; the tokens never reach the board.
+ */
+export interface BindingRecordRow {
+  address: string
+  channel: string
+  handle: string
+  nonce: string
+  challenge: string
+  sig: string
+  createdAt: number
+  verifiedAt: number | null
+  stale: string | null
+  receivedAt: number
+}
+
 export interface PulseRecord {
   address: string
   seq: number
@@ -297,6 +314,10 @@ export interface BoardStore {
   getLook(address: string): Promise<LookRecord | null>
   /** Which of these addresses have a Forge look (lowercase). */
   lookAddresses(addresses: string[]): Promise<Set<string>>
+  // channel bindings (append-only, keyed by their challenge; a later row for the same channel supersedes)
+  putBinding(b: BindingRecordRow): Promise<void>
+  getBindings(address: string): Promise<BindingRecordRow[]>
+  setBindingState(channel: string, handle: string, address: string, verifiedAt: number | null, stale: string | null): Promise<void>
   // donation cards (one per gremlin, replaced by newer ones)
   putDonationCard(r: DonationCardRecord): Promise<void>
   getDonationCard(address: string): Promise<DonationCardRecord | null>

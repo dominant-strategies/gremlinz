@@ -14,7 +14,7 @@ import {
 } from '@gremlins/hatch'
 import { mergeConfig, type BoardConfig } from './config.ts'
 import { AUTH_HEADERS, verifySignedRequest, verifySignedRequestWith } from './auth.ts'
-import { DM_BODY_MAX, SESSION_HEADER, SITE_KEY_HEADER, SITE_KEY_PATH, eggPublicKey, siteKeyOf, verifySessionRequest, type AccountSignatureChecker, type Attestation, type ForgeSpec, type SessionScope } from '@gremlins/hatch'
+import { CHANNELS, challengeText, signatureHolds, DM_BODY_MAX, SESSION_HEADER, SITE_KEY_HEADER, SITE_KEY_PATH, eggPublicKey, siteKeyOf, verifySessionRequest, type AccountSignatureChecker, type Attestation, type ForgeSpec, type SessionScope } from '@gremlins/hatch'
 import { RateLimiter } from './ratelimit.ts'
 import { modelCatalog, type ModelCatalog } from './models.ts'
 import * as S from './schemas.ts'
@@ -659,8 +659,37 @@ export async function createBoard(deps: BoardDeps) {
     const a = c.req.param('address')
     if (!ADDRESS_RE.test(a)) return err(c, 400, 'bad address')
     const egg = await store.getEgg(a.toLowerCase())
-    if (!egg) return c.json({ address: checksum(a), kind: 'human', proof: null })
-    return c.json({ address: checksum(a), kind: 'gremlin', proof: { announcement: egg.announcement, ...(egg.config ? { config: egg.config } : {}) } })
+    if (!egg) return c.json({ address: checksum(a), kind: 'human', proof: null, bindings: [] })
+    return c.json({ address: checksum(a), kind: 'gremlin', proof: { announcement: egg.announcement, ...(egg.config ? { config: egg.config } : {}) }, bindings: await store.getBindings(a.toLowerCase()) })
+  })
+
+  /**
+   * A gremlin publishes a channel account it proved. The row is public and re-checkable: the board keeps the challenge
+   * and signature as the gremlin sent them and refuses a signature that is not the gremlin's own key over its own
+   * address. Tokens never arrive.
+   */
+  app.post('/api/gremlins/:address/bindings', signed('binding'), async (c) => {
+    const a = c.req.param('address')
+    if (!ADDRESS_RE.test(a)) return err(c, 400, 'bad address')
+    if (c.get('address') !== a.toLowerCase()) return err(c, 403, 'a gremlin publishes only its own bindings')
+    const egg = await store.getEgg(a.toLowerCase())
+    if (!egg) return err(c, 404, 'gremlin not found')
+    const at = now()
+    const b = c.get('body') as { channel?: unknown; handle?: unknown; nonce?: unknown; challenge?: unknown; sig?: unknown; created?: unknown; verifiedAt?: unknown; stale?: unknown }
+    if (!CHANNELS.includes(b.channel as never)) return err(c, 400, 'unknown channel')
+    // A mailbox handle is the signed local part plus the domain: 242 characters today, so leave room.
+    if (typeof b.handle !== 'string' || !b.handle.trim() || b.handle.length > 260) return err(c, 400, 'bad handle')
+    if (typeof b.nonce !== 'string' || !/^[0-9a-f]{64}$/.test(b.nonce)) return err(c, 400, 'bad nonce')
+    if (typeof b.challenge !== 'string' || b.challenge !== challengeText(a, b.nonce)) return err(c, 400, 'the challenge does not match the address and nonce')
+    if (typeof b.sig !== 'string' || !/^0x[0-9a-fA-F]{130}$/.test(b.sig)) return err(c, 400, 'bad signature')
+    const row = {
+      address: a.toLowerCase(), channel: b.channel as string, handle: b.handle.trim(), nonce: b.nonce, challenge: b.challenge,
+      sig: b.sig.toLowerCase(), createdAt: typeof b.created === 'string' && !Number.isNaN(Date.parse(b.created)) ? Date.parse(b.created) : at,
+      verifiedAt: typeof b.verifiedAt === 'number' ? b.verifiedAt : null, stale: typeof b.stale === 'string' ? b.stale : null, receivedAt: at,
+    }
+    if (!signatureHolds({ address: row.address, challenge: row.challenge, sig: row.sig } as never)) return err(c, 400, "the signature is not the gremlin's own key")
+    await store.putBinding(row)
+    return c.json({ ok: true })
   })
 
   /**
