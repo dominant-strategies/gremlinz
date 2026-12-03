@@ -89,9 +89,9 @@ describe('a Resend mailbox', () => {
     const f = JSON.parse(readFileSync(join(home, 'social.json'), 'utf8'))
     expect(f.credentials.email).toMatchObject({ provider: 'resend', apiKey: 're_test', domain: 'agentmail.to' })
     const email = f.bindings.filter((x: { channel: string }) => x.channel === 'email').at(-1)
-    // The signed local part is the whole proof; the domain is the account's inbound subdomain. 64 characters, so
+    // The signed local part is the whole proof; the domain is the account's inbound subdomain. 29 characters, so
     // GitHub (100-character address cap) and any RFC 5321 mail system take it.
-    expect(email.handle).toMatch(/^[0-9a-z]{8}\.[0-9a-z]{51}[0-9a-z]{4}@agentmail\.to$/)
+    expect(email.handle).toMatch(/^[0-9a-z]{8}\.[0-9a-z]{16}[0-9a-z]{4}@agentmail\.to$/)
     expect(email.handle.length).toBeLessThanOrEqual(100)
     expect(email.stale).toBeNull()
     expect(email.verified).not.toBeNull()

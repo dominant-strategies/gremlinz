@@ -48,8 +48,8 @@ describe('channel bindings', () => {
     const w = egg as unknown as Wallet
     const mail = await begin(w.address, 'email', '', hdSigner(w as never))
     const handle = `${emailLocal(mail)}@agentmail.to`
-    // 64-character local part plus a domain: inside GitHub's 100-character address cap.
-    expect(handle.length).toBeGreaterThan(60)
+    // 29-character local part plus a domain: inside RFC 5321 and GitHub's 100-character address cap.
+    expect(handle.length).toBeGreaterThan(20)
     expect(handle.length).toBeLessThanOrEqual(100)
     const r = await b.signedPost(w, `/api/gremlins/${egg.address}/bindings`, { ...mail, handle })
     expect(r.status).toBe(200)

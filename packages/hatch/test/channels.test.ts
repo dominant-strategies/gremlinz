@@ -102,12 +102,12 @@ describe('channel bindings', () => {
   it('keeps an email local part inside the 64-character SMTP limit and the 100-character GitHub limit', async () => {
     const w = Wallet.createRandom()
     const local = emailLocal(await begin(w.address, 'email', '', sign(w)))
-    // 8 random, a dot, a 51-digit signature tag, and a 4-character pad.
-    expect(local.length).toBe(64)
+    // 8 random, a dot, a 16-digit signature tag, and a 4-character pad.
+    expect(local.length).toBe(29)
     expect((local + '@agentmail.to').length).toBeLessThanOrEqual(100)
     expect(maskLocal(local)).toBe(`${local.slice(0, 3)}…${local.slice(-3)}`)
     expect(parseEmailLocal(local + '@agentmail.to')).toMatchObject({ local })
-    expect(parseEmailLocal(local + '@agentmail.to')!.tag).toHaveLength(51)
+    expect(parseEmailLocal(local + '@agentmail.to')!.tag).toHaveLength(16)
     expect(parseEmailLocal('odd-badger@gremlinz.ai')).toBeNull()
   })
 

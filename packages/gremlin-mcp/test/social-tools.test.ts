@@ -80,7 +80,7 @@ describe('social tools', () => {
     const out = await call('inbox_create', { provider: 'agentmail', maker_email: 'maker@example.org' })
     if (!signups.length) throw new Error('OUT ' + out)
     const local = signups[0]!.username
-    expect(local).toMatch(/^[0-9a-z]{8}\.[0-9a-z]{51}[0-9a-z]{4}$/)
+    expect(local).toMatch(/^[0-9a-z]{8}\.[0-9a-z]{16}[0-9a-z]{4}$/)
     expect(signups[0]!.human_email).toBe('maker@example.org')
     expect(out).toMatch(/Your mailbox is .*@agentmail\.to/)
     expect(out).toMatch(/can now send to you/)

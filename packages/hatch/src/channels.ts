@@ -108,16 +108,16 @@ export interface Binding {
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/
 /**
- * A signed local part: 8 random characters, a dot, then the signature tag and 4 random characters. 64 characters in
- * all, the longest local part every mail system has to take (RFC 5321). A full r||s||v takes 106 base-36 digits, and
- * GitHub rejects an address longer than 100 characters, so the name carries a tag — a commitment to the signature: the
- * same signature always makes the same name, and the name cannot be made without the signature. Lowercase only, because
- * mail systems lowercase the local part; and a provider that drops the dot leaves the tag where it was.
+ * A signed local part: 8 random characters, a dot, then the signature tag and 4 random characters — 29 characters in
+ * all. A full r||s||v needs 106 base-36 digits, which no mailbox field takes (RFC 5321 caps the local part at 64 and
+ * GitHub caps the whole address at 100), so the name carries a tag: a commitment to the signature. Sixteen digits are
+ * about 83 bits, far more than enough to keep names apart. Lowercase only, because mail systems lowercase the local
+ * part; and a provider that drops the dot leaves the tag where it was.
  */
 const PAD = 4
 const LEAD = 8
-/** What is left of a 64-character local part after the lead, the dot, and the pad. */
-const TAG_DIGITS = 64 - LEAD - 1 - PAD
+/** Enough base-36 digits to commit to the signature without spending the mailbox's room. */
+const TAG_DIGITS = 16
 const ALNUM = '[0-9a-z]'
 const EMAIL_LOCAL = new RegExp(`^${ALNUM}{${LEAD}}\\.(${ALNUM}{${TAG_DIGITS}})${ALNUM}{${PAD}}$`)
 const EMAIL_LOCAL_BARE = new RegExp(`^${ALNUM}{${LEAD}}(${ALNUM}{${TAG_DIGITS}})${ALNUM}{${PAD}}$`)
@@ -164,9 +164,9 @@ export function placementRef(b: Binding): string {
 const signatureTag = (sig: string) => toDigits(signatureBytes(sig)).slice(0, TAG_DIGITS)
 
 /**
- * The local part for a binding: 8 random characters, a dot, then the signature tag and a pad — 64 characters, short
- * enough for any mailbox field (RFC 5321, and GitHub's 100-character address cap). It is made *before* the signup form
- * is submitted, because the account's name is the only proof an ownerless provider gives you without an API. What is
+ * The local part for a binding: 8 random characters, a dot, then the signature tag and a pad — 29 characters, well
+ * inside every mailbox field (RFC 5321 and GitHub's 100-character address cap). It is made *before* the signup form is
+ * submitted, because the account's name is the only proof an ownerless provider gives you without an API. What is
  * signed is the challenge, so the nonce rides inside it.
  */
 export function emailLocal(b: Binding): string {

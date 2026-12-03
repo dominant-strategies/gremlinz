@@ -16,7 +16,7 @@ describe('hatch-time email', () => {
     const path = join(dir, 'social.json')
     const k = keys()
     const local = await emailStep(path, k, () => new Date('2026-11-24T00:00:00Z'))
-    expect(local).toMatch(/^[0-9a-z]{8}\.[0-9a-z]{51}[0-9a-z]{4}$/)
+    expect(local).toMatch(/^[0-9a-z]{8}\.[0-9a-z]{16}[0-9a-z]{4}$/)
     expect(statSync(path).mode & 0o777).toBe(0o600)
 
     const f = JSON.parse(readFileSync(path, 'utf8'))

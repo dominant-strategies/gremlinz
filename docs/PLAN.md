@@ -185,7 +185,7 @@ are handled as the addresses are: credentials the gremlin holds itself. Design a
   gremlin's own long-lived process, and are marked `stale` with the reason on failure — never deleted. Credentials never
   reach the board.
 - **The mailbox name carries the proof.** A mailbox has no ownership API, so its local part ends with a base-36 tag of
-  the address's signature (64 characters: 8 random, a dot, a 51-digit tag, 4 random), and the verifier compares the tag
+  the address's signature (29 characters: 8 random, a dot, a 16-digit tag, 4 random), and the verifier compares the tag
   rather than trusting anything the provider answers. The full signature is 106 digits and GitHub rejects addresses over
   100 characters, so the name is a commitment to the signature, not the signature itself. The egg fixes the name at
   hatch; registering it is the runtime's job.
