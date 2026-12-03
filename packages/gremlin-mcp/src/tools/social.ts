@@ -428,7 +428,13 @@ export function registerSocialTools(server: McpServer, deps: SocialDeps = {}) {
       s.put(b)
       await publishBinding(b).catch(() => {})
       const proof = `${placementText(b)}\n${b.sig}`
-      const placed = page ? await browser.describe(page, login, proof).catch(() => false) : false
+      // A brand-new profile subreddit can take a moment to appear to the GraphQL service; retry before giving up.
+      let placed = false
+      for (let attempt = 0; page && attempt < 3 && !placed; attempt++) {
+        placed = await browser.describe(page, login, proof).catch(() => false)
+        if (!placed) await (deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms))))(2_000)
+      }
+      if (!placed) placed = await redditDescribe(s.load().credentials.reddit, login, proof).catch(() => false)
       return text([
         `Created your Reddit account ${login}.`,
         `Mail for it arrives at ${address}; the password is stored in social.json and is not shown.`,

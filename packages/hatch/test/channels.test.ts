@@ -72,6 +72,8 @@ describe('channel bindings', () => {
     expect(verifyReddit(b, whoami('snoo'), { body: body('snoo', `@@ ${placementText(b)} ${b.sig}\n\nI am a gremlin.`) })).toEqual({ ok: true })
     // `/r/u_<name>/about.json` answers with the profile wrapped in `data`; that is the public placement the tool writes.
     expect(verifyReddit(b, whoami('snoo'), { body: rest('snoo', `@@ ${placementText(b)} ${b.sig}`) })).toEqual({ ok: true })
+    // User profiles answer with `u_<name>`; the binding's handle is the bare name.
+    expect(verifyReddit(b, whoami('snoo'), { body: rest('u_snoo', `@@ ${placementText(b)} ${b.sig}`) })).toEqual({ ok: true })
     expect(verifyReddit(b, whoami('snoo'), { body: body('other', `@@ ${placementText(b)} ${b.sig}`) })).toMatchObject({ ok: false, reason: 'the token belongs to another account' })
     expect(verifyReddit(b, whoami('snoo'), { body: body('snoo', `@@ ${placementText(b)} ${b.sig}`) || '{}' })).toEqual({ ok: true })
     expect(verifyReddit(b, whoami('snoo'), { body: '{}' })).toMatchObject({ ok: false, reason: 'no such profile (renamed or deleted)' })

@@ -249,7 +249,9 @@ export function verifyReddit(b: Binding, whoami: ChannelIdentity, answer: Channe
   // `subreddit`. Both carry the same two fields, and the caller may pass either shape.
   const s = d.subreddit ?? d.data
   if (!s) return NO('no such profile (renamed or deleted)')
-  if (String(s.display_name ?? '').toLowerCase() !== b.handle.toLowerCase()) return NO('the token belongs to another account')
+  // A user profile's display name carries Reddit's `u_` prefix; the binding's handle does not.
+  const owner = String(s.display_name ?? '').toLowerCase().replace(/^u_/, '')
+  if (owner !== b.handle.toLowerCase()) return NO('the token belongs to another account')
   return keyLeg(b, String(s.public_description ?? ''))
 }
 
