@@ -42,13 +42,15 @@ describe('channel bindings', () => {
     expect(text).toContain('the resume file was not fetched')
   })
 
-  it('accepts a mailbox handle, which is a signed local part and much longer than a login', async () => {
+  it('accepts a mailbox handle, whose signed local part still fits a mail field', async () => {
     const b = await makeBoard()
     const { egg } = await hatch(b)
     const w = egg as unknown as Wallet
     const mail = await begin(w.address, 'email', '', hdSigner(w as never))
     const handle = `${emailLocal(mail)}@agentmail.to`
-    expect(handle.length).toBeGreaterThan(220)
+    // 64-character local part plus a domain: inside GitHub's 100-character address cap.
+    expect(handle.length).toBeGreaterThan(60)
+    expect(handle.length).toBeLessThanOrEqual(100)
     const r = await b.signedPost(w, `/api/gremlins/${egg.address}/bindings`, { ...mail, handle })
     expect(r.status).toBe(200)
   })

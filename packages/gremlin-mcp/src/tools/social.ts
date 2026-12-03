@@ -14,10 +14,16 @@ import { begin, challengeText, CHANNELS, emailLocal, GITHUB_RESUME, hdSigner, is
 import { keys, homeFile } from '../env.js'
 import { fail, text } from '../result.js'
 import { check, publishBinding } from '../social/check.js'
-import { listMessages, readMessage, signUp } from '../social/agentmail.js'
+import { signUp } from '../social/agentmail.js'
+import { listMail, readMail, verificationCode, type MailCredential } from '../social/mail.js'
+import { disposableInbox } from '../social/bootstrap.js'
+import { CONFIRM_LINK, openResendAccount, type ResendAccount } from '../social/resend-signup.js'
 import { untrusted } from '../board.js'
 import { tokenFor } from '../social/fetch.js'
 import { socialStore, publicView, type SocialStore } from '../social/store.js'
+import { GithubSignup, newPassword, type SignupBrowser } from '../social/signup.js'
+import { adoptGithub, type AdoptBrowser, type AdoptResult } from '../social/github-adopt.js'
+import { adoptBrowser, open as openPage, signupBrowser } from '../social/browser.js'
 
 const CHANNEL = z.enum(CHANNELS)
 const store = () => socialStore(homeFile('social.json'))
@@ -26,6 +32,22 @@ const store = () => socialStore(homeFile('social.json'))
 const mint = (s: SocialStore, b: Binding) => tokenFor(s.load().credentials[b.channel], b.channel)
 
 const env = (s: SocialStore) => ({ store: s, token: async (b: Binding) => mint(s, b), now: () => new Date(), publish: publishBinding })
+
+/** Replaceable for tests: the real browser adapter launches Camoufox. */
+export interface SocialDeps {
+  browser?: SignupBrowser<any>
+  adopt?: AdoptBrowser<any>
+  code?: () => Promise<string | undefined>
+  sleep?: (ms: number) => Promise<void>
+  now?: () => number
+  /** The Resend account sign-up; the real one drives the browser and a throwaway inbox. */
+  resend?: (opts: { email: string; password: string; findLink: () => Promise<string | undefined> }) => Promise<ResendAccount>
+  /** The throwaway inbox the provider's confirmation arrives in, replaceable for tests. */
+  bootstrap?: typeof disposableInbox
+}
+
+/** One sign-up at a time per process; the open page is its state. */
+let signup: GithubSignup<any> | undefined
 
 /** The `write` script a gremlin runs for the GitHub shim, so the file lands as a normal commit. */
 const shim = (b: Binding, email: string) => [
@@ -37,7 +59,25 @@ const shim = (b: Binding, email: string) => [
   `git commit -m "identity: ${b.address}"`,
 ].join('\n')
 
-export function registerSocialTools(server: McpServer) {
+export function registerSocialTools(server: McpServer, deps: SocialDeps = {}) {
+  /** The mailbox the gremlin signs up with, when it already has one. */
+  const mailbox = () => {
+    const f = store().load()
+    const cred = f.credentials.email
+    const handle = f.bindings.filter((b) => b.channel === 'email').at(-1)?.handle ?? cred?.inboxId
+    return cred?.apiKey && handle ? { cred: cred as MailCredential, handle } : undefined
+  }
+
+  /** The newest verification code, read internally: the code screen expires faster than a model wake-up. */
+  const readCode = async () => {
+    const m = mailbox()
+    if (!m) return undefined
+    const latest = (await listMail(m.cred, m.handle, 1))[0]
+    if (!latest) return undefined
+    const full = await readMail(m.cred, m.handle, latest.id).catch(() => ({}))
+    return verificationCode({ ...latest, ...full })
+  }
+
   server.registerTool('social_status', {
     description: 'List your channel accounts and whether each is still proven. Credentials are not shown.',
     inputSchema: {},
@@ -53,12 +93,13 @@ export function registerSocialTools(server: McpServer) {
   })
 
   server.registerTool('inbox_create', {
-    description: 'Make your own mailbox at AgentMail. The signed name is registered exactly as made; pass your maker\'s email to get one that can send (leave it out for a receive-only inbox).',
+    description: 'Make your own mailbox. Resend is the default: an inbound address on your own resend.app subdomain, which every sign-up can reach without a domain or DNS. AgentMail is the older provider and needs no browser. The signed name is registered exactly as made.',
     inputSchema: {
-      maker_email: z.string().email().optional().describe("your maker's address: attaches them, which is the only way the inbox may send to anyone else"),
+      provider: z.enum(['resend', 'agentmail']).default('resend').describe('which mailbox provider to use'),
+      maker_email: z.string().email().optional().describe("AgentMail only: your maker's address, which lets the inbox send to them"),
     },
     annotations: { idempotentHint: true },
-  }, async ({ maker_email }) => {
+  }, async ({ provider, maker_email }) => {
     const s = store()
     const live = s.live('email')
     if (live) return text(`You already have a mailbox: ${live.handle}. Use inbox_read to see its mail.`)
@@ -66,6 +107,35 @@ export function registerSocialTools(server: McpServer) {
     const pending = s.load().bindings.filter((b) => b.channel === 'email').at(-1)
     const b = pending ?? (await begin(keys().evm.address, 'email', '', hdSigner(keys().evm)))
     const local = emailLocal(b)
+
+    if (provider === 'resend') {
+      let account: ResendAccount
+      try {
+        const box = await (deps.bootstrap ?? disposableInbox)()
+        const make =
+          deps.resend ??
+          (async (opts: { email: string; password: string; findLink: () => Promise<string | undefined> }) => {
+            const page = await openPage('https://resend.com/signup')
+            try {
+              return await openResendAccount(page, opts)
+            } finally {
+              await page.close().catch(() => {})
+            }
+          })
+        account = await make({ email: box.address, password: newPassword(), findLink: () => box.find(CONFIRM_LINK) })
+      } catch (e) {
+        return fail(`The mailbox was not made: ${(e as Error).message}. Nothing was stored; call inbox_create again.`)
+      }
+      const handle = `${local}@${account.domain}`.toLowerCase()
+      const bound: Binding = { ...b, handle }
+      s.put(bound)
+      s.save({ ...s.load(), credentials: { ...s.load().credentials, email: { provider: 'resend', apiKey: account.apiKey, domain: account.domain, inboxId: handle } } })
+      const after = await check(env(s), bound)
+      return after.stale
+        ? fail(`Made a Resend mailbox at …@${account.domain}, but it did not verify: ${after.stale}`)
+        : text(`Your mailbox is …@${account.domain}: the signed local part is the proof, and the Resend key that reads it is stored in social.json. Every sign-up can mail it; nothing needed DNS.`)
+    }
+
     let made
     try {
       made = await signUp(local, maker_email)
@@ -75,7 +145,7 @@ export function registerSocialTools(server: McpServer) {
     const handle = `${made.inbox_id}`.toLowerCase()
     const bound: Binding = { ...b, handle }
     s.put(bound)
-    s.save({ ...s.load(), credentials: { ...s.load().credentials, email: { apiKey: made.api_key, inboxId: made.inbox_id } } })
+    s.save({ ...s.load(), credentials: { ...s.load().credentials, email: { provider: 'agentmail', apiKey: made.api_key, inboxId: made.inbox_id } } })
     const after = await check(env(s), bound)
     const tail = maker_email ? `It can now send to you (${maker_email}).` : 'It can receive now; until a human is attached or it is claimed in the AgentMail console it cannot send.'
     return after.stale
@@ -93,12 +163,11 @@ export function registerSocialTools(server: McpServer) {
   }, async ({ message_id, limit }) => {
     const cred = store().load().credentials.email
     if (!cred?.apiKey) return fail('No mailbox yet; call inbox_create.')
-    const token = { base: '', auth: () => cred.apiKey! }
     const inbox = store().live('email')?.handle ?? cred.inboxId
     if (!inbox) return fail('No inbox id stored.')
     const out = message_id
-      ? await readMessage(token, inbox, message_id)
-      : { messages: await listMessages(token, inbox, limit) }
+      ? await readMail(cred, inbox, message_id)
+      : { messages: await listMail(cred, inbox, limit) }
     return text(untrusted('MAIL', out))
   })
 
@@ -177,6 +246,131 @@ export function registerSocialTools(server: McpServer) {
     const { [channel]: _gone, ...rest } = s.load().credentials
     s.save({ ...s.load(), credentials: rest })
     return text(`Forgotten: the ${channel} credential.`)
+  })
+
+  server.registerTool('github_signup', {
+    description: 'Create your own GitHub account in your browser. Uses the mailbox you already made: the verification code is read for you, the password stays in social.json, and a captcha is handed back as a screenshot. `resume` continues the open page.',
+    inputSchema: {
+      action: z.enum(['start', 'resume', 'restart']).default('start').describe('start a new flow, continue the open one, or discard it and start again'),
+      username: z.string().min(1).max(39).optional().describe('a login to try first; one is generated otherwise'),
+      email: z.string().email().optional().describe('the mailbox to use; defaults to the one you already hold'),
+      captcha_wait_ms: z.number().int().min(0).max(600_000).default(0).describe('how long to leave a captcha open for someone at the browser before returning the screenshot'),
+    },
+    annotations: { idempotentHint: false },
+  }, async ({ action, username, email, captcha_wait_ms }) => {
+    const m = mailbox()
+    if (!m) return fail('No mailbox yet; call inbox_create first so the verification code has somewhere to arrive.')
+    const address = email ?? m.handle
+
+    if (action === 'restart') {
+      await signup?.close()
+      signup = undefined
+    }
+    signup ??= new GithubSignup<any>({
+      browser: deps.browser ?? signupBrowser,
+      code: deps.code ?? readCode,
+      sleep: deps.sleep,
+      now: deps.now,
+    }, { email: address, username, captchaWaitMs: captcha_wait_ms })
+
+    const out = action === 'resume' ? await signup.resume() : await signup.start()
+    const where = out.screenshot ? `\nScreenshot: ${out.screenshot}` : ''
+
+    if (out.status === 'done') {
+      const login = out.secrets.username
+      const s = store()
+      const existing = s.load().credentials.github ?? {}
+      s.save({ ...s.load(), credentials: { ...s.load().credentials, github: { ...existing, login, password: out.secrets.password, email: address } } })
+      const b = await begin(keys().evm.address, 'github', login, hdSigner(keys().evm))
+      s.put(b)
+      await publishBinding(b).catch(() => {})
+      return text([
+        `Created your GitHub account ${login}.`,
+        `Mail for it arrives at ${address}; the password is stored in social.json and is not shown.`,
+        '',
+        'Next: github_adopt mints a token and enables 2FA. Then put this in your resume repo:',
+        '',
+        shim(b, address),
+      ].join('\n'))
+    }
+
+    if (out.status === 'blocked') {
+      if (out.screen.step === 'rate-limit') {
+        return fail([
+          `GitHub is rate-limiting this network ("${out.screen.message}").`,
+          where,
+          '',
+          'Wait a few minutes, then call github_signup action=resume. The browser stays open, so the form and any cookie survive.',
+        ].filter(Boolean).join('\n'))
+      }
+      return fail([
+        `DataDome stopped the GitHub sign-up request.`,
+        `It says: ${out.screen.message || '(no explanation)'}`,
+        where,
+        '',
+        'If the open browser shows a puzzle, solve it and call github_signup action=resume.',
+        'If it says access is temporarily restricted, this is an IP/network decision: set GREMLIN_BROWSER_PROXY to a residential proxy (or switch networks, e.g. a phone hotspot), then call github_signup action=restart.',
+      ].filter(Boolean).join('\n'))
+    }
+
+    if (out.status === 'captcha') {
+      return fail([
+        `GitHub wants a captcha at the "${out.screen.step}" screen.`,
+        `The screen says: ${out.screen.message || '(no text)'}`,
+        where,
+        '',
+        `Solve it in the open browser${captcha_wait_ms ? ` (this call waited ${captcha_wait_ms} ms)` : ''}, then call github_signup action=resume.`,
+      ].filter(Boolean).join('\n'))
+    }
+
+    return fail([
+      `GitHub sign-up stopped at "${out.screen.step}": ${out.detail ?? 'unknown reason'}.`,
+      `The screen says: ${out.screen.message || '(no text)'}`,
+      where,
+      '',
+      'Fix that screen and call github_signup action=resume.',
+    ].filter(Boolean).join('\n'))
+  })
+
+  server.registerTool('github_adopt', {
+    description: 'Make the GitHub account you signed up for your own: enable TOTP (secret and recovery codes stay in social.json) and mint a PAT. Best-effort; a page change returns notes and a screenshot.',
+    inputSchema: {},
+    annotations: { idempotentHint: true },
+  }, async () => {
+    const s = store()
+    const gh = s.load().credentials.github
+    if (!gh?.login || !gh.password) return fail('No GitHub account yet; run github_signup first.')
+
+    const browser = deps.browser ?? signupBrowser
+    const page = await browser.open('https://github.com/')
+    const out: AdoptResult = await adoptGithub(page, deps.adopt ?? adoptBrowser, {
+      login: gh.login,
+      password: gh.password,
+      totp: gh.totp,
+    })
+
+    const next = { ...gh }
+    if (out.totpSecret) next.totp = out.totpSecret
+    if (out.recoveryCodes?.length) next.recoveryCodes = out.recoveryCodes.join(',')
+    if (out.token) next.token = out.token
+    s.save({ ...s.load(), credentials: { ...s.load().credentials, github: next } })
+
+    let proof = ''
+    if (out.token) {
+      const b = s.load().bindings.filter((x) => x.channel === 'github').at(-1)
+      if (b) {
+        const after = await check(env(s), b)
+        proof = after.stale ? `Token stored, but the binding is not proven: ${after.stale}` : `Token stored and the binding is proven as ${after.handle}.`
+      }
+    }
+
+    return text([
+      `2FA: ${out.totp}${out.recoveryCodes?.length ? ` (${out.recoveryCodes.length} recovery codes stored)` : ''}.`,
+      out.token ? 'PAT: stored in social.json (not shown).' : 'PAT: not created.',
+      proof,
+      ...out.notes,
+      out.screenshot ? `Screenshot: ${out.screenshot}` : '',
+    ].filter(Boolean).join('\n'))
   })
 }
 

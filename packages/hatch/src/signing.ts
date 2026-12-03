@@ -52,6 +52,11 @@ export interface SignedConfig {
    * `privateDirections.commitment` is, and the egg checks the opened box against it.
    */
   privateSealed?: Sealed
+  /**
+   * The maker's channel accounts (channel-handover.ts), sealed to the egg's key. Not covered by the signature: the
+   * config's `channelHandover.commitment` is, and the egg checks the opened box against it.
+   */
+  channelsSealed?: Sealed
 }
 
 /** The text an EVM wallet signs (personal_sign) for the 'personal' scheme. Exact bytes matter: keep it stable. */

@@ -28,8 +28,9 @@ import { loadOrCreateTransportKey, nestStep, type NestState } from './nest.js'
 import { moveOutStep, nestBuild, startMoveOut, isQuiet, type MoveOutDeps, type MoveOutState } from './moveout.js'
 import { collectPayload, restorePayload } from './payload.js'
 import { hostingFileStore, hostingStep } from './hosting.js'
-import { emailStep } from './social.js'
+import { emailStep, channelStep } from './social.js'
 import { writeJsonDurable } from '@gremlins/hatch/node'
+import type { ChannelHandover } from '@gremlins/hatch'
 import { restartPlan } from './restart.js'
 
 const home = process.env.GREMLIN_HOME ?? '/var/lib/gremlin'
@@ -173,11 +174,16 @@ async function runEgg() {
         ...(mining && (mining.donate === 'credits' || mining.donate === 'crypto') ? { mining: { donate: mining.donate, ...(mining.hashferenceUser ? { hashferenceUser: mining.hashferenceUser } : {}) } } : {}),
       }
     },
-    async onInitialized(config: unknown, signed: unknown, privateText?: string) {
+    async onInitialized(config: unknown, signed: unknown, privateText?: string, channels?: ChannelHandover) {
       writeJson(configPath, config)
       writeJson(join(home, 'signed-config.json'), signed)
       // Only the gremlin reads this (mode 0600, its own home); it goes into its SOUL.md and nowhere else.
       if (privateText) writeJson(join(home, 'private-directions.json'), { text: privateText })
+      // The maker's mailbox and GitHub account, handed over sealed at hatch; the runtime adopts and rotates them.
+      if (channels) {
+        channelStep(join(home, 'social.json'), channels)
+        log('channel accounts handed over')
+      }
       startRuntime()
     },
   }

@@ -25,6 +25,10 @@ COPY apps/launch/vendor apps/launch/vendor
 RUN npm ci --workspaces --include-workspace-root \
  && npx tsc -b packages/hatch packages/treasury packages/hosting packages/egg packages/gremlin-mcp \
  && npm prune --omit=dev --workspaces --include-workspace-root
+# Camoufox's patched Firefox, baked in: a gremlin should not have to download ~200 MB on its first sign-up.
+ENV XDG_CACHE_HOME=/opt/camoufox-cache
+RUN cd /app && ./node_modules/.bin/camoufox fetch \
+ && ./node_modules/.bin/camoufox version
 
 FROM node:24.22.1-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c AS hermes
 ARG HERMES_RUNTIME_REF
@@ -85,7 +89,14 @@ LABEL org.opencontainers.image.source=https://github.com/dominant-strategies/gre
 # The service account owns wallet state. Hermes has a separate account and may only sudo to its unprivileged helper.
 # Debian security fixes published since the base image was built go in at build time; the gremlin applies later ones
 # itself (security_patch_os).
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends git ca-certificates procps sudo util-linux && rm -rf /var/lib/apt/lists/* \
+# Camoufox/Firefox runtime (the signup browser) and Xvfb for `headless: "virtual"`.
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+      git ca-certificates procps sudo util-linux \
+      libgtk-3-0 libdbus-glib-1-2 libxt6 libx11-xcb1 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+      libgbm1 libasound2 libpango-1.0-0 libcairo2 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+      libxkbcommon0 libatspi2.0-0 libnss3 libnspr4 libxss1 libxext6 libxi6 libxcursor1 libxrender1 \
+      fonts-liberation xvfb \
+ && rm -rf /var/lib/apt/lists/* \
  && groupadd --system gremlin && useradd --system --gid gremlin --home-dir /var/lib/gremlin --shell /bin/bash gremlin \
  && groupadd --system gremlin-work \
  && useradd --system --user-group --home-dir /var/lib/gremlin-hermes --shell /bin/bash gremlin-agent \
@@ -102,8 +113,11 @@ RUN b="$(ls -d /opt/python/cpython-3.14.*-linux-*/bin | head -1)" \
 COPY --from=hermes /opt/gremlin-runtime /opt/gremlin-runtime
 COPY --from=hermes /opt/hermes /opt/hermes
 COPY --from=build /app /app
+COPY --from=build /opt/camoufox-cache /opt/camoufox-cache
+RUN chown -R gremlin:gremlin /opt/camoufox-cache
 COPY --from=xmrig /usr/local/bin/xmrig /usr/local/bin/xmrig
 ENV NODE_ENV=production \
+    XDG_CACHE_HOME=/opt/camoufox-cache \
     GREMLIN_HOME=/var/lib/gremlin GREMLIN_LAUNCH=/etc/gremlin/launch.json \
     HERMES_HOME=/var/lib/gremlin-hermes HERMES_BIN=/opt/hermes/venv/bin/hermes GREMLIN_RUNTIME_DIR=/opt/gremlin-runtime \
     AUTOMATON_DIR=/var/lib/gremlin-hermes \

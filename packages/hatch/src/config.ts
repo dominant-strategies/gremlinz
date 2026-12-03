@@ -52,6 +52,11 @@ export const GremlinConfig = z.object({
    * to the egg's key next to the signed config and is read by nobody but the gremlin.
    */
   privateDirections: z.object({ commitment: z.string().regex(/^0x[0-9a-fA-F]{64}$/) }).optional(),
+  /**
+   * The maker handed over channel accounts (channel-handover.ts): only this salted commitment is public. The mailbox
+   * and GitHub credentials travel sealed to the egg's key beside the signed config and are read by nobody but it.
+   */
+  channelHandover: z.object({ commitment: z.string().regex(/^0x[0-9a-fA-F]{64}$/) }).optional(),
   createdAt: z.string().datetime(),
 }).superRefine((c, ctx) => {
   const problem = economicsProblem(c)

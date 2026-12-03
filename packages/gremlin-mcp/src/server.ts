@@ -15,7 +15,7 @@ import { registerHashferenceTools, type HashferenceDeps } from './tools/hashfere
 import { registerLentTools } from './tools/lent.js'
 import { registerInferenceAccess, type AccessDeps } from './tools/inference-access.js'
 import { registerHealthTools, sharedMonitor, remoteHealth } from './tools/health.js'
-import { registerSocialTools } from './tools/social.js'
+import { registerSocialTools, type SocialDeps } from './tools/social.js'
 import type { HealthMonitor } from './health/monitor.js'
 import type { Approve } from './tools/approval.js'
 
@@ -32,6 +32,8 @@ export interface ServerDeps {
   health?: () => HealthMonitor
   access?: Omit<AccessDeps, 'checkHealth'>
   approve?: Approve
+  /** Social browser/tool overrides, used by tests instead of Camoufox. */
+  social?: SocialDeps
 }
 
 export function createServer(deps: ServerDeps = {}): McpServer {
@@ -48,7 +50,7 @@ export function createServer(deps: ServerDeps = {}): McpServer {
   registerSecurityTools(server, { now: deps.now, ...deps.security })
   registerHashferenceTools(server, deps.hashference, deps.approve)
   registerLentTools(server)
-  registerSocialTools(server)
+  registerSocialTools(server, deps.social)
   const monitor = deps.health ?? (() => sharedMonitor())
   registerHealthTools(server, monitor)
   registerInferenceAccess(server, { ...deps.access, checkHealth: () => process.env.GREMLIN_HEALTH_URL ? remoteHealth('/check') : monitor().check({ refresh: true }) }, deps.approve)

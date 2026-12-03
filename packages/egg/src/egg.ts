@@ -7,7 +7,7 @@
  * Moving out to a server under the gremlin's own keys, and handing over to the agent runtime, happen after
  * `hatched` and live elsewhere.
  */
-import { openPrivateDirections, privateBoxProblem, signMessage, verifySignedConfig, type EggAnnouncement, type GremlinConfig, type Pulse, type SignedConfig } from '@gremlins/hatch'
+import { openPrivateDirections, privateBoxProblem, channelBoxProblem, openChannelHandover, signMessage, verifySignedConfig, type ChannelHandover, type EggAnnouncement, type GremlinConfig, type Pulse, type SignedConfig } from '@gremlins/hatch'
 import { tokenKey, FUNDING_TOKENS, CHAIN } from '@gremlins/treasury'
 import type { BoardClient } from './board-client.js'
 import { hasFunds, type BalanceReader, type Balances } from '@gremlins/treasury'
@@ -43,7 +43,8 @@ export interface EggDeps {
   readStatus?: () => RuntimeStatus
   /** Called once when the egg initializes; starts the agent runtime with the verified config. */
   /** `privateText`: the maker's private directions, opened with the egg's key (never kept in the egg's state). */
-  onInitialized: (config: GremlinConfig, signed: SignedConfig, privateText?: string) => Promise<void>
+  /** `channels`: the mailbox and GitHub account the maker handed over, likewise opened only here. */
+  onInitialized: (config: GremlinConfig, signed: SignedConfig, privateText?: string, channels?: ChannelHandover) => Promise<void>
   pulseEveryMs?: number
 }
 
@@ -60,6 +61,13 @@ async function privateText(deps: Pick<EggDeps, 'keys'>, config: GremlinConfig, s
   if (!config.privateDirections) return undefined
   if (!signed.privateSealed) throw new Error('private directions are missing')
   return (await openPrivateDirections(deps.keys.evm.signingKey, signed.privateSealed, config.privateDirections.commitment)).text
+}
+
+/** The maker's channel accounts, opened now (so the egg's state never holds the credentials). */
+async function channelHandover(deps: Pick<EggDeps, 'keys'>, config: GremlinConfig, signed: SignedConfig): Promise<ChannelHandover | undefined> {
+  if (!config.channelHandover) return undefined
+  if (!signed.channelsSealed) throw new Error('channel handover is missing')
+  return (await openChannelHandover(deps.keys.evm.signingKey, signed.channelsSealed, config.channelHandover.commitment)).handover
 }
 
 export function announcement(deps: Pick<EggDeps, 'keys' | 'launch'>, bootedAt: string): EggAnnouncement {
@@ -139,13 +147,21 @@ export async function step(deps: EggDeps): Promise<EggState> {
           break
         }
       }
+      // Channel accounts: the box must open with this egg's key and match the commitment the maker signed.
+      if (v.config.channelHandover || signed.channelsSealed) {
+        const why = channelBoxProblem(v.config, signed) ?? (await channelHandover(deps, v.config, signed).then(() => '', (e: Error) => e.message))
+        if (why) {
+          state = record(state, now, `rejected config: ${why}`)
+          break
+        }
+      }
       state = record({ ...state, stage: 'configured', config: v.config, signed }, now, 'configured')
       break
     }
     case 'configured': {
       if (!hasFunds(await readAll(deps))) break
       const signed = { ...state.signed!, message: { ...state.signed!.message, issuedAt: BigInt(state.signed!.message.issuedAt) } }
-      await deps.onInitialized(state.config!, signed, await privateText(deps, state.config!, signed))
+      await deps.onInitialized(state.config!, signed, await privateText(deps, state.config!, signed), await channelHandover(deps, state.config!, signed))
       state = record({ ...state, stage: 'initialized' }, now, 'initialized')
       break
     }

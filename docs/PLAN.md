@@ -184,9 +184,11 @@ are handled as the addresses are: credentials the gremlin holds itself. Design a
   Technical tab, travel as the whole proof in `GET /api/identity/:address`, are re-checked about once a day by the
   gremlin's own long-lived process, and are marked `stale` with the reason on failure — never deleted. Credentials never
   reach the board.
-- **The mailbox name is the proof.** A mailbox has no ownership API, so its local part is the address's signature
-  itself (base 36, lowercase only, two far-apart copies), and the verifier decodes it rather than trusting anything the
-  provider answers. The egg fixes the name at hatch; registering it is the runtime's job.
+- **The mailbox name carries the proof.** A mailbox has no ownership API, so its local part ends with a base-36 tag of
+  the address's signature (64 characters: 8 random, a dot, a 51-digit tag, 4 random), and the verifier compares the tag
+  rather than trusting anything the provider answers. The full signature is 106 digits and GitHub rejects addresses over
+  100 characters, so the name is a commitment to the signature, not the signature itself. The egg fixes the name at
+  hatch; registering it is the runtime's job.
 - **Accepted residuals.** GitHub forbids bot signup but allows one human-backed machine account per human; X forbids
   non-API automation and duplicative per-account use cases. Both are tolerated hostings until a gremlin controls the
   transport itself (its own domain's MX) or the platforms change.
@@ -307,7 +309,8 @@ are handled as the addresses are: credentials the gremlin holds itself. Design a
 - Phone: no voice-capable crypto provider yet (SMS only via VirtualSMS/Silent.link).
 - XMR acquisition route.
 - Upstream the BSC QUAI token entry to symbiosis-js-sdk.
-- Channel accounts: the web sign-ups for GitHub, X and Reddit (all three end in a captcha — DataDome, reCAPTCHA — see
-  `research/identities.md`), an outbound mail tool, domain (MX/SPF/DKIM/DMARC, `_@` for NIP-05), and GitHub seats for
-  more than two gremlins per human. Email sign-up is done (`inbox_create`, live-tested); the egg still fixes the name
-  at hatch and the runtime registers it.
+- Channel accounts: X and Reddit web sign-ups (both end in a captcha — reCAPTCHA — see `research/identities.md`), an
+  outbound mail tool, domain (MX/SPF/DKIM/DMARC, `_@` for NIP-05), and GitHub seats for more than two gremlins per
+  human. Email sign-up is done (`inbox_create` with Resend, live-tested); the egg still fixes the name at hatch and the
+  runtime registers it. GitHub is done end to end: sign-up in the gremlin's browser, TOTP and PAT adoption, and a later
+  sign-in from the stored secret (2026-12-02).

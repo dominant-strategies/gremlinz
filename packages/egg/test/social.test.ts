@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { recoverAddress, sha256, toUtf8Bytes } from 'ethers'
+import { newChannelHandover } from '@gremlins/hatch'
 import { generatePhrase, keysFromPhrase } from '../src/keys.js'
-import { emailStep } from '../src/social.js'
+import { emailStep, channelStep } from '../src/social.js'
 
 const home = () => mkdtempSync(join(tmpdir(), 'email-step-'))
 const keys = () => keysFromPhrase(generatePhrase())
@@ -15,7 +16,7 @@ describe('hatch-time email', () => {
     const path = join(dir, 'social.json')
     const k = keys()
     const local = await emailStep(path, k, () => new Date('2026-11-24T00:00:00Z'))
-    expect(local).toMatch(/^[0-9a-z]{8}\.[0-9a-z]{106}[0-9a-z]{4}[0-9a-z]{106}[0-9a-z]{4}$/)
+    expect(local).toMatch(/^[0-9a-z]{8}\.[0-9a-z]{51}[0-9a-z]{4}$/)
     expect(statSync(path).mode & 0o777).toBe(0o600)
 
     const f = JSON.parse(readFileSync(path, 'utf8'))
@@ -36,5 +37,25 @@ describe('hatch-time email', () => {
     writeFileSync(path, JSON.stringify({ v: 1, credentials: { github: { token: 't' } }, bindings: [], checkedAt: null }))
     await emailStep(path, keys())
     expect(JSON.parse(readFileSync(path, 'utf8')).credentials.github.token).toBe('t')
+  })
+})
+
+describe('hatch-time channel handover', () => {
+  it('writes the handed-over accounts 0600 and attaches the domain to the pending mailbox', async () => {
+    const path = join(home(), 'social.json')
+    const k = keys()
+    const local = (await emailStep(path, k))!
+    const p = newChannelHandover({
+      email: { provider: 'agentmail', address: `${local}@agentmail.to`, apiKey: 'am_x', inboxId: 'in_1' },
+      github: { login: 'sprocket', email: `${local}@agentmail.to`, password: 'pw', totp: 'JBSWY3DPEHPK3PXP' },
+    })
+    channelStep(path, p.handover)
+
+    const f = JSON.parse(readFileSync(path, 'utf8'))
+    expect(f.credentials.email).toMatchObject({ provider: 'agentmail', address: `${local}@agentmail.to`, apiKey: 'am_x', inboxId: 'in_1' })
+    expect(f.credentials.github).toMatchObject({ login: 'sprocket', password: 'pw', totp: 'JBSWY3DPEHPK3PXP' })
+    // The name-as-proof binding now carries the real address, and the credentials are private to the gremlin.
+    expect(f.bindings.find((b: { channel: string }) => b.channel === 'email').handle).toBe(`${local}@agentmail.to`)
+    expect(statSync(path).mode & 0o777).toBe(0o600)
   })
 })

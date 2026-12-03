@@ -8,7 +8,7 @@
  */
 import { chmodSync, existsSync, readFileSync } from 'node:fs'
 import { writeJsonDurable } from '@gremlins/hatch/node'
-import { begin, emailLocal, hdSigner, type Binding } from '@gremlins/hatch'
+import { begin, emailLocal, hdSigner, type Binding, type ChannelHandover } from '@gremlins/hatch'
 import type { EggKeys } from './keys.js'
 
 export interface SocialFile {
@@ -28,4 +28,29 @@ export async function emailStep(path: string, keys: Pick<EggKeys, 'evm'>, now: (
   writeJsonDurable(path, { ...file, bindings: [...file.bindings, { ...b, handle: local }] })
   chmodSync(path, 0o600)
   return local
+}
+
+/** A handover record as the flat string map social.json stores. */
+const flat = (o: object): Record<string, string> =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))
+
+/**
+ * Write the maker's handed-over accounts into social.json, mode 0600, before the runtime starts.
+ *
+ * Credentials only: the runtime adopts them and proves the bindings itself. When the mailbox was registered under the
+ * signed local part fixed at boot (the name-as-proof case), the pending binding borrows the real address; otherwise
+ * the runtime has to prove the mailbox another way (a signed challenge inside it).
+ */
+export function channelStep(path: string, channels: ChannelHandover): void {
+  const file: SocialFile = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { v: 1, credentials: {}, bindings: [], checkedAt: null }
+  const credentials = { ...file.credentials }
+  if (channels.email) credentials.email = { ...(credentials.email ?? {}), ...flat(channels.email) }
+  if (channels.github) credentials.github = { ...(credentials.github ?? {}), ...flat(channels.github) }
+  const address = channels.email?.address.toLowerCase()
+  const local = address?.split('@')[0]
+  const bindings = local
+    ? file.bindings.map((b) => (b.channel === 'email' && !b.verified && b.handle === local ? { ...b, handle: address! } : b))
+    : file.bindings
+  writeJsonDurable(path, { ...file, credentials, bindings })
+  chmodSync(path, 0o600)
 }

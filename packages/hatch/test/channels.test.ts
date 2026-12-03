@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Wallet } from 'ethers'
 import {
-  begin, challengeText, emailLocal, emailSignatures, fromDigits, hdSigner, maskLocal, parseEmailLocal, placementText, toDigits, verify, verifyEmail, verifyGithub, verifyNip05, verifyReddit, verifyX, type Binding, type Verifiers,
+  begin, challengeText, emailLocal, fromDigits, hdSigner, maskLocal, parseEmailLocal, placementText, toDigits, verify, verifyEmail, verifyGithub, verifyNip05, verifyReddit, verifyX, type Binding, type Verifiers,
 } from '../src/index.js'
 
 const sign = (w: Wallet) => hdSigner(w as never)
@@ -85,31 +85,29 @@ describe('channel bindings', () => {
     expect(verifyEmail(b, whoami(b.handle), true)).toEqual({ ok: true })
     expect(verifyEmail(b, whoami(b.handle), false)).toMatchObject({ ok: false, reason: 'the mailbox domain has no MX record' })
 
-    // Reused: an inbox name signed with the same key but carrying another nonce is not this binding. The reason is
-    // whichever side the byte comparison fails on, so accept either — what matters is that it is refused.
-    expect(((await (async () => verifyEmail(b, whoami((await mailbox(w)).handle), true))()) as { ok: boolean }).ok).toBe(false)
-    // Forked: the same name under another key.
-    expect(verifyEmail(b, whoami((await mailbox(Wallet.createRandom())).handle), true)).toMatchObject({ ok: false, reason: 'the address is signed by another key (or the inbox name was reused)' })
+    // Reused: the same key with another nonce makes another tag, so it is not this binding.
+    expect(verifyEmail(b, whoami((await mailbox(w)).handle), true)).toMatchObject({ ok: false, reason: 'the address carries a different binding' })
+    // Forked: another key makes another tag too.
+    expect(verifyEmail(b, whoami((await mailbox(Wallet.createRandom())).handle), true)).toMatchObject({ ok: false, reason: 'the address carries a different binding' })
   })
 
-  it('survives a mailbox that lowercases the name or drops the dot, and still reads the signature from either half', async () => {
+  it('survives a mailbox that lowercases the name or drops the dot', async () => {
     const w = Wallet.createRandom()
     const b = await mailbox(w)
     const local = b.handle.split('@')[0]!
     expect(verifyEmail(b, whoami(local.toLowerCase() + '@agentmail.to'), true)).toEqual({ ok: true })
     expect(verifyEmail(b, whoami(local.replace('.', '') + '@agentmail.to'), true)).toEqual({ ok: true })
-    // What the gremlin reads back from the provider is exactly the signature, in one of the arrangements.
-    expect(emailSignatures(local)).toContain(b.sig)
   })
 
-  it('keeps an email local part short enough for a mailbox field, and treats a plain handle as unsigned', async () => {
+  it('keeps an email local part inside the 64-character SMTP limit and the 100-character GitHub limit', async () => {
     const w = Wallet.createRandom()
     const local = emailLocal(await begin(w.address, 'email', '', sign(w)))
-    // 8 random, a dot, then two 106-digit copies with a 4-character pad between and after.
-    expect(local.length).toBe(229)
-    expect((local + "@agentmail.to").length).toBe(242)
+    // 8 random, a dot, a 51-digit signature tag, and a 4-character pad.
+    expect(local.length).toBe(64)
+    expect((local + '@agentmail.to').length).toBeLessThanOrEqual(100)
     expect(maskLocal(local)).toBe(`${local.slice(0, 3)}…${local.slice(-3)}`)
     expect(parseEmailLocal(local + '@agentmail.to')).toMatchObject({ local })
+    expect(parseEmailLocal(local + '@agentmail.to')!.tag).toHaveLength(51)
     expect(parseEmailLocal('odd-badger@gremlinz.ai')).toBeNull()
   })
 

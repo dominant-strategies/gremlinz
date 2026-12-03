@@ -83,10 +83,10 @@ export interface ChannelAnswer {
   text?: string
 }
 
-/** Email: the neighbouring random part of a signed local part (`<sig1><random1>.<sig2><random2>`), and the signature. */
+/** Email: a signed local part and the base-36 tag of the binding's signature that it carries. */
 export interface EmailAddress {
   local: string
-  sig: string
+  tag: string
 }
 
 export interface Binding {
@@ -108,18 +108,19 @@ export interface Binding {
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/
 /**
- * A signed local part: 8 random characters, a dot, then r||s||v in base-62 twice with random characters between, so no
- * ciphertext touches the dot itself. Mail systems disagree about case (and gmail-style providers drop dots), so the
- * signature is carried twice and the two copies read back in either order. Decoding starts at the dot, never at 0:
- * the digits are the least significant end of a limb.
+ * A signed local part: 8 random characters, a dot, then the signature tag and 4 random characters. 64 characters in
+ * all, the longest local part every mail system has to take (RFC 5321). A full r||s||v takes 106 base-36 digits, and
+ * GitHub rejects an address longer than 100 characters, so the name carries a tag — a commitment to the signature: the
+ * same signature always makes the same name, and the name cannot be made without the signature. Lowercase only, because
+ * mail systems lowercase the local part; and a provider that drops the dot leaves the tag where it was.
  */
 const PAD = 4
 const LEAD = 8
-/** Digits `toDigits` spends on a 65-byte r||s||v. */
-/** Digits `toDigits` spends on a 65-byte r||s||v. */
-const SIG_DIGITS = limbsWidth(65)
+/** What is left of a 64-character local part after the lead, the dot, and the pad. */
+const TAG_DIGITS = 64 - LEAD - 1 - PAD
 const ALNUM = '[0-9a-z]'
-const EMAIL_LOCAL = new RegExp(`^${ALNUM}{${LEAD}}\\.(${ALNUM}{${SIG_DIGITS}})${ALNUM}{${PAD}}\\1${ALNUM}{${PAD}}$`)
+const EMAIL_LOCAL = new RegExp(`^${ALNUM}{${LEAD}}\\.(${ALNUM}{${TAG_DIGITS}})${ALNUM}{${PAD}}$`)
+const EMAIL_LOCAL_BARE = new RegExp(`^${ALNUM}{${LEAD}}(${ALNUM}{${TAG_DIGITS}})${ALNUM}{${PAD}}$`)
 
 /** r||s||v, as one string per byte. */
 const signatureBytes = (sig: string) => Uint8Array.from(sig.replace(/^0x/, '').match(/../g)!.map((x) => parseInt(x, 16)))
@@ -159,52 +160,28 @@ export function placementRef(b: Binding): string {
 
 // ── email: the signed local part, built at the moment a field is filled ────────────────────────────────────────
 
-/** The signature in base-36, carried twice either side of a pad, after a leading pad. */
-const halves = (sig: string) => {
-  const b = toDigits(signatureBytes(sig))
-  const rnd = (n = PAD) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (x) => DIGITS[x % 36]).join('')
-  return `${rnd(LEAD)}.${b}${rnd()}${b}${rnd()}`
-}
+/** The signature in base-36, cut to the digits a local part can hold. */
+const signatureTag = (sig: string) => toDigits(signatureBytes(sig)).slice(0, TAG_DIGITS)
 
 /**
- * The local part for a binding: 8 random characters, a dot, then the two copies — 197 characters, short enough for a
- * mailbox field. It is made *before* the signup form is submitted, because the account's name is the only proof an
- * ownerless provider (AgentMail, Atomic Mail) will ever give you. What is signed is the challenge, so the nonce rides
- * inside it.
+ * The local part for a binding: 8 random characters, a dot, then the signature tag and a pad — 64 characters, short
+ * enough for any mailbox field (RFC 5321, and GitHub's 100-character address cap). It is made *before* the signup form
+ * is submitted, because the account's name is the only proof an ownerless provider gives you without an API. What is
+ * signed is the challenge, so the nonce rides inside it.
  */
 export function emailLocal(b: Binding): string {
-  return halves(b.sig)
+  const rnd = (n: number) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (x) => DIGITS[x % 36]).join('')
+  return `${rnd(LEAD)}.${signatureTag(b.sig)}${rnd(PAD)}`
 }
 
 /** The local part in AgentMail's masked display form: `<first 3>…<last 3>`… — what the gremlin reads back. */
 export const maskLocal = (local: string) => `${local.slice(0, 3)}…${local.slice(-3)}`
 
-/** Split and check the local part of an email address; null when it does not carry a well-formed signature. */
+/** Split and check the local part of an email address; null when it does not carry a well-formed tag. */
 export function parseEmailLocal(handle: string): EmailAddress | null {
   const local = handle.split('@')[0] ?? ''
-  const m = EMAIL_LOCAL.exec(local)
-  if (m) return { local, sig: m[1]! }
-  // A mailbox that dropped the dot leaves the lead directly against the copies.
-  const bare = new RegExp(`^${ALNUM}{${LEAD}}(${ALNUM}{${SIG_DIGITS}})${ALNUM}{${PAD}}\\1${ALNUM}{${PAD}}$`).exec(local)
-  return bare ? { local, sig: bare[1]! } : null
-}
-
-/** Every signature-length window that could be a whole copy, trialled as a signature. */
-export function emailSignatures(handle: string): string[] {
-  const e = parseEmailLocal(handle)
-  if (!e) return []
-  // The copies start right after the lead (which the dot would end) and after the following pad. Any stripping shifts
-  // them, so also try every window that starts where the lead ends.
-  const starts = new Set<number>()
-  const head = e.local.indexOf('.') + 1 || LEAD
-  starts.add(head)
-  starts.add(head + SIG_DIGITS + PAD)
-  for (let at = head; at + SIG_DIGITS <= e.local.length; at++) starts.add(at)
-  return [...starts].map((at) => {
-    const digits = e.local.slice(at, at + SIG_DIGITS)
-    if (digits.length !== SIG_DIGITS) return ''
-    try { return '0x' + Array.from(fromDigits(digits, 65), (x) => x.toString(16).padStart(2, '0')).join('') } catch { return '' }
-  }).filter(Boolean)
+  const m = EMAIL_LOCAL.exec(local) ?? EMAIL_LOCAL_BARE.exec(local)
+  return m ? { local, tag: m[1]! } : null
 }
 
 // ── verifiers ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -232,16 +209,8 @@ export function verifyEmail(b: Binding, whoami: ChannelIdentity, domainHasMx: bo
   if (!domainHasMx) return NO('the mailbox domain has no MX record')
   const e = parseEmailLocal(whoami.handle)
   if (!e) return NO('the inbox name carries no signature (plain address)')
-  const found = emailSignatures(whoami.handle)
-  if (!found.length) return NO('the inbox name carries no signature (plain address)')
-  // A signature is bound to the text it signed, so only one made for *this* challenge speaks for this binding.
-  const ours = signatureBytes(b.sig)
-  for (const sig of found) if (ours.every((x, k) => signatureBytes(sig)[k] === x)) return { ok: true }
-  // Nothing matched byte for byte; whether the key still holds here tells a reused name from a forked one.
-  const sameKey = found.some((sig) => {
-    try { return recoverAddress(hashMessage(b.challenge), sig).toLowerCase() === b.address.toLowerCase() } catch { return false }
-  })
-  return NO(sameKey ? 'the address carries a different binding' : 'the address is signed by another key (or the inbox name was reused)')
+  // The tag is bound to the text the signature signed, so only one made for *this* challenge speaks for this binding.
+  return e.tag === signatureTag(b.sig) ? { ok: true } : NO('the address carries a different binding')
 }
 
 /**
