@@ -243,9 +243,11 @@ export function verifyX(b: Binding, whoami: ChannelIdentity, answer: ChannelAnsw
 
 export function verifyReddit(b: Binding, whoami: ChannelIdentity, answer: ChannelAnswer): Verdict {
   if (!answer.body) return NO('the profile was not fetched')
-  let d: { subreddit?: { public_description?: unknown; display_name?: unknown } }
+  let d: { subreddit?: { public_description?: unknown; display_name?: unknown }; data?: { public_description?: unknown; display_name?: unknown } }
   try { d = JSON.parse(answer.body) } catch { return NO('the profile is not JSON') }
-  const s = d.subreddit
+  // The public `/r/u_<name>/about.json` wraps the profile in `data`; the OAuth answer and the verifier's own tests use
+  // `subreddit`. Both carry the same two fields, and the caller may pass either shape.
+  const s = d.subreddit ?? d.data
   if (!s) return NO('no such profile (renamed or deleted)')
   if (String(s.display_name ?? '').toLowerCase() !== b.handle.toLowerCase()) return NO('the token belongs to another account')
   return keyLeg(b, String(s.public_description ?? ''))

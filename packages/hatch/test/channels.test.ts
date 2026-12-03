@@ -68,7 +68,10 @@ describe('channel bindings', () => {
     const w = Wallet.createRandom()
     const b = await begin(w.address, 'reddit', 'snoo', sign(w))
     const body = (name: string, desc: string) => JSON.stringify({ subreddit: { display_name: name, public_description: desc } })
+    const rest = (name: string, desc: string) => JSON.stringify({ kind: 't5', data: { display_name: name, public_description: desc } })
     expect(verifyReddit(b, whoami('snoo'), { body: body('snoo', `@@ ${placementText(b)} ${b.sig}\n\nI am a gremlin.`) })).toEqual({ ok: true })
+    // `/r/u_<name>/about.json` answers with the profile wrapped in `data`; that is the public placement the tool writes.
+    expect(verifyReddit(b, whoami('snoo'), { body: rest('snoo', `@@ ${placementText(b)} ${b.sig}`) })).toEqual({ ok: true })
     expect(verifyReddit(b, whoami('snoo'), { body: body('other', `@@ ${placementText(b)} ${b.sig}`) })).toMatchObject({ ok: false, reason: 'the token belongs to another account' })
     expect(verifyReddit(b, whoami('snoo'), { body: body('snoo', `@@ ${placementText(b)} ${b.sig}`) || '{}' })).toEqual({ ok: true })
     expect(verifyReddit(b, whoami('snoo'), { body: '{}' })).toMatchObject({ ok: false, reason: 'no such profile (renamed or deleted)' })

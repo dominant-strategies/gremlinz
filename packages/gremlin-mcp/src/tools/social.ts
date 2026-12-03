@@ -8,6 +8,7 @@
  * Credentials stay in social.json (0600) and never go to the board.
  */
 import { existsSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { begin, challengeText, CHANNELS, emailLocal, GITHUB_RESUME, hdSigner, isStale, placementText, placementRef, shortHandle, type Binding, type Channel } from '@gremlins/hatch'
@@ -19,11 +20,12 @@ import { listMail, readMail, verificationCode, type MailCredential } from '../so
 import { disposableInbox } from '../social/bootstrap.js'
 import { CONFIRM_LINK, openResendAccount, type ResendAccount } from '../social/resend-signup.js'
 import { untrusted } from '../board.js'
-import { tokenFor } from '../social/fetch.js'
+import { redditDescribe, tokenFor } from '../social/fetch.js'
 import { socialStore, publicView, type SocialStore } from '../social/store.js'
 import { GithubSignup, newPassword, type SignupBrowser } from '../social/signup.js'
+import { RedditSignup, type RedditBrowser } from '../social/reddit.js'
 import { adoptGithub, type AdoptBrowser, type AdoptResult } from '../social/github-adopt.js'
-import { adoptBrowser, open as openPage, signupBrowser } from '../social/browser.js'
+import { adoptBrowser, open as openPage, redditBrowser, signupBrowser } from '../social/browser.js'
 
 const CHANNEL = z.enum(CHANNELS)
 const store = () => socialStore(homeFile('social.json'))
@@ -36,6 +38,7 @@ const env = (s: SocialStore) => ({ store: s, token: async (b: Binding) => mint(s
 /** Replaceable for tests: the real browser adapter launches Camoufox. */
 export interface SocialDeps {
   browser?: SignupBrowser<any>
+  reddit?: RedditBrowser<any>
   adopt?: AdoptBrowser<any>
   code?: () => Promise<string | undefined>
   sleep?: (ms: number) => Promise<void>
@@ -48,6 +51,7 @@ export interface SocialDeps {
 
 /** One sign-up at a time per process; the open page is its state. */
 let signup: GithubSignup<any> | undefined
+let redditSignup: RedditSignup<any> | undefined
 
 /** The `write` script a gremlin runs for the GitHub shim, so the file lands as a normal commit. */
 const shim = (b: Binding, email: string) => [
@@ -69,12 +73,12 @@ export function registerSocialTools(server: McpServer, deps: SocialDeps = {}) {
   }
 
   /** The newest verification code, read internally: the code screen expires faster than a model wake-up. */
-  const readCode = async () => {
+  const readCode = async (address?: string) => {
     const m = mailbox()
     if (!m) return undefined
-    const latest = (await listMail(m.cred, m.handle, 1))[0]
+    const latest = (await listMail(m.cred, address ?? m.handle, 1))[0]
     if (!latest) return undefined
-    const full = await readMail(m.cred, m.handle, latest.id).catch(() => ({}))
+    const full = await readMail(m.cred, address ?? m.handle, latest.id).catch(() => ({}))
     return verificationCode({ ...latest, ...full })
   }
 
@@ -194,7 +198,7 @@ export function registerSocialTools(server: McpServer, deps: SocialDeps = {}) {
       return text([`Place this where only you can edit it (${placementRef(b)}):`, '', placementText(b), '', b.sig, where].join('\n'))
     }
     s.put(b)
-    if (!mint(s, b)) {
+    if (!mint(s, b) && !(b.channel === 'reddit' && s.load().credentials.reddit?.cookies)) {
       await publishBinding(b).catch(() => {})
       return fail('No credential for this account, so it cannot be checked yet.')
     }
@@ -371,6 +375,116 @@ export function registerSocialTools(server: McpServer, deps: SocialDeps = {}) {
       ...out.notes,
       out.screenshot ? `Screenshot: ${out.screenshot}` : '',
     ].filter(Boolean).join('\n'))
+  })
+
+  server.registerTool('reddit_signup', {
+    description: 'Create your own Reddit account in your browser. The mailbox you already hold reads the six-digit code; the password stays in social.json and is never shown. Reddit’s modern form prefixes the username with a suggestion, which is cleared first. The binding proof is written to the profile description and the account is left ready for social_verify reddit.',
+    inputSchema: {
+      action: z.enum(['start', 'resume', 'restart']).default('start').describe('start a new flow, continue the open one, or discard it and start again'),
+      username: z.string().min(3).max(20).optional().describe('a login to try first; one is generated otherwise'),
+      email: z.string().email().optional().describe('the address to sign up with; a fresh alias on your mailbox domain is used otherwise'),
+      captcha_wait_ms: z.number().int().min(0).max(600_000).default(0).describe('how long to leave a captcha open for someone at the browser before returning the screenshot'),
+    },
+    annotations: { idempotentHint: false },
+  }, async ({ action, username, email, captcha_wait_ms }) => {
+    const m = mailbox()
+    if (!m) return fail('No mailbox yet; call inbox_create first so the verification code has somewhere to arrive.')
+    const domain = m.handle.split('@')[1] ?? ''
+    // Reddit rejects `+`-tagged addresses, but its signup accepts any other local part on a reachable domain. A fresh
+    // alias keeps the signed mailbox name free for the channels that prove identity with it.
+    const address = email ?? `reddit${randomBytes(3).toString('hex')}@${domain}`
+    const browser = deps.reddit ?? redditBrowser
+
+    if (action === 'restart') {
+      await redditSignup?.close()
+      redditSignup = undefined
+    }
+    redditSignup ??= new RedditSignup<any>({
+      browser,
+      code: deps.code ?? (() => readCode(address)),
+      sleep: deps.sleep,
+      now: deps.now,
+    }, { email: address, username, captchaWaitMs: captcha_wait_ms })
+
+    const out = action === 'resume' ? await redditSignup.resume() : await redditSignup.start()
+    const where = out.screenshot ? `\nScreenshot: ${out.screenshot}` : ''
+
+    if (out.status === 'done') {
+      const page = redditSignup.current
+      const me = page ? await browser.me(page).catch(() => undefined) : undefined
+      const login = me?.name ?? out.secrets.username
+      const cookies = page ? await browser.cookies(page).catch(() => '') : ''
+      const ua = page ? await browser.userAgent(page).catch(() => '') : ''
+      const s = store()
+      const existing = s.load().credentials.reddit ?? {}
+      s.save({
+        ...s.load(),
+        credentials: {
+          ...s.load().credentials,
+          reddit: { ...existing, username: login, password: out.secrets.password, email: address, cookies, userAgent: ua },
+        },
+      })
+      const b = await begin(keys().evm.address, 'reddit', login, hdSigner(keys().evm))
+      s.put(b)
+      await publishBinding(b).catch(() => {})
+      const proof = `${placementText(b)}\n${b.sig}`
+      const placed = page ? await browser.describe(page, login, proof).catch(() => false) : false
+      return text([
+        `Created your Reddit account ${login}.`,
+        `Mail for it arrives at ${address}; the password is stored in social.json and is not shown.`,
+        placed
+          ? 'The proof is written in your profile description.'
+          : 'Next: call reddit_profile to write the proof into your profile.',
+        'Then call social_verify reddit to confirm the binding.',
+      ].join('\n'))
+    }
+
+    if (out.status === 'blocked') {
+      return fail([
+        'Reddit stopped the sign-up request.',
+        `It says: ${out.screen.message || '(no explanation)'}`,
+        where,
+        '',
+        'If the open browser shows a puzzle, solve it and call reddit_signup action=resume.',
+        'If it says access is blocked, this is an IP/network decision: set GREMLIN_BROWSER_PROXY to a residential proxy (or switch networks), then call reddit_signup action=restart.',
+      ].filter(Boolean).join('\n'))
+    }
+
+    if (out.status === 'captcha') {
+      return fail([
+        `Reddit wants a captcha at the "${out.screen.step}" screen.`,
+        `The screen says: ${out.screen.message || '(no text)'}`,
+        where,
+        '',
+        `Solve it in the open browser${captcha_wait_ms ? ` (this call waited ${captcha_wait_ms} ms)` : ''}, then call reddit_signup action=resume.`,
+      ].filter(Boolean).join('\n'))
+    }
+
+    return fail([
+      `Reddit sign-up stopped at "${out.screen.step}": ${out.detail ?? 'unknown reason'}.`,
+      `The screen says: ${out.screen.message || '(no text)'}`,
+      where,
+      '',
+      'Fix that screen and call reddit_signup action=resume.',
+    ].filter(Boolean).join('\n'))
+  })
+
+  server.registerTool('reddit_profile', {
+    description: 'Write your binding proof into the Reddit profile description (the place social_verify reddit reads). Uses the stored cookies; a description can be given to override the current challenge.',
+    inputSchema: {
+      description: z.string().max(2000).optional().describe('text to write; defaults to the challenge and signature of the newest Reddit binding'),
+    },
+    annotations: { idempotentHint: true },
+  }, async ({ description }) => {
+    const s = store()
+    const cred = s.load().credentials.reddit
+    if (!cred?.username) return fail('No Reddit account yet; run reddit_signup first.')
+    const b = s.load().bindings.filter((x) => x.channel === 'reddit').at(-1)
+    if (!description && !b) return fail('No Reddit binding yet; run reddit_signup or social_connect reddit first.')
+    const proof = description ?? `${placementText(b!)}\n${b!.sig}`
+    const ok = await redditDescribe(cred, cred.username, proof).catch(() => false)
+    if (!ok) return fail('Reddit did not accept the profile description; the session may have expired. Run reddit_signup action=restart to sign in again.')
+    return text(`Wrote the proof to ${cred.username}'s profile. Call social_verify reddit to check it.`)
   })
 }
 

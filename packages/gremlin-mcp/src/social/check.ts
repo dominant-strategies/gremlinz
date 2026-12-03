@@ -32,11 +32,18 @@ async function verdict(env: CheckEnv, b: Binding) {
     const name = await nip05Name(b.handle.split('.').slice(1).join('.'), b)
     return verify({ domainHasMx: false, answer: () => ({}), nip05Name: () => name }, b, { handle: b.handle })
   }
+  if (b.channel === 'reddit') {
+    // Reddit's app approval is closed to new accounts, so the usual proof is the public profile read with the
+    // cookies from the gremlin's own browser; a token is used when one exists. The handle answers for itself.
+    const t = await env.token(b).catch(() => undefined)
+    const answer = await redditAnswer(env.store.load().credentials.reddit, b, t)
+    return verify({ domainHasMx: false, answer: () => answer, nip05Name: () => null }, b, { handle: b.handle })
+  }
   const t = await env.token(b)
   if (!t) return { ok: false as const, reason: 'the stored credentials no longer sign in' }
-  if (b.channel === 'email' || b.channel === 'reddit') {
-    // Neither needs a whoami: the mailbox name is the proof, and Reddit's profile answers about itself. The binding's
-    // own handle is used, so the verifier still has a leg if a provider later returns the address in another casing.
+  if (b.channel === 'email') {
+    // The mailbox name is the proof; the binding's own handle is used, so the verifier still has a leg if a provider
+    // later returns the address in another casing.
     return verify(await verifiers(b, t, null), b, { handle: b.handle })
   }
   const me = await whoami(t, b)
@@ -52,7 +59,7 @@ async function verifiers(b: Binding, t: Token | undefined, me: ChannelIdentity |
   const none = { answer: () => ({}), nip05Name: () => null }
   if (b.channel === 'email') return { domainHasMx: await domainHasMx(b.handle.split('@')[1] ?? ''), ...none }
   if (!t) return { domainHasMx: false, ...none }
-  const answer = b.channel === 'github' ? await githubAnswer(t, b) : b.channel === 'x' ? await xAnswer(t, me) : await redditAnswer(t, b)
+  const answer = b.channel === 'github' ? await githubAnswer(t, b) : await xAnswer(t, me)
   return { domainHasMx: false, answer: () => answer, nip05Name: () => null }
 }
 

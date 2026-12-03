@@ -16,6 +16,7 @@ import { dirname } from 'node:path'
 import { homeFile } from '../env.js'
 import type { SignupBrowser } from './signup.js'
 import type { AdoptBrowser } from './github-adopt.js'
+import type { RedditBrowser } from './reddit.js'
 
 /** Where each GitHub signup screen lists the input it fills. The name is the input's `name` attribute. */
 export interface SignupFields {
@@ -109,11 +110,22 @@ export async function dismissCookies(page: Page, timeout = 5_000): Promise<boole
 /** What the form is asking for now, read from the live DOM. */
 export async function screen(page: Page): Promise<SignupScreen> {
   const read = (await page.evaluate(`(() => {
+    const visible = (e) => e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length)
+    const reddit = location.hostname.endsWith('reddit.com')
     const dd = document.querySelector('iframe[src*="captcha-delivery.com"]')
     const stepEl = document.querySelector('[data-test-selector="signup-tos-step"], [octocaptcha-tos]')
     const codeEl = document.querySelector('input[name="email"], input[name="otp"], input[name="code"], input[name="verification_code"], input[autocomplete="one-time-code"]')
     const launch = document.querySelectorAll('input[name="launch_code[]"]')
-    const step = dd ? 'datadome' :
+    // Reddit's modern signup is three web components (email, code, username+password) named on a faceplate host.
+    const hosts = reddit ? [...document.querySelectorAll('faceplate-text-input')].filter(visible) : []
+    const fields = reddit
+      ? hosts.map((e) => e.getAttribute('name')).filter(Boolean)
+      : [...document.querySelectorAll('input[name]')].filter((i) => i.type !== 'hidden').map((i) => i.getAttribute('name'))
+    const step = reddit
+      ? (fields.includes('email') ? 'reddit-email' :
+         fields.includes('code') ? 'reddit-code' :
+         (fields.includes('username') || fields.includes('password')) ? 'reddit-account' : 'reddit')
+      : dd ? 'datadome' :
       (stepEl && (stepEl.getAttribute('octocaptcha-tos') || stepEl.getAttribute('data-step'))) ||
       (document.querySelector('input[name="user[login]"]') ? 'signup-username' :
        document.querySelector('input[name="user[password]"]') ? 'signup-form' :
@@ -121,21 +133,29 @@ export async function screen(page: Page): Promise<SignupScreen> {
        document.querySelector('input[name="user[email]"]') ? 'signup-form' :
        // GitHub lands on its ordinary login page after the account is made ("Your account was created successfully").
        (document.querySelector('input[name="login"][id="login_field"]') && document.querySelector('input[name="password"]')) ? 'signin' : 'unknown')
-    const inputs = [...document.querySelectorAll('input[name]')].filter((i) => i.type !== 'hidden')
-    const fields = inputs.map((i) => i.getAttribute('name'))
-    const captcha = Boolean(dd || document.querySelector('iframe[src*="captcha"], iframe[src*="arkoselabs"], iframe[src*="funcaptcha"], iframe[src*="octocaptcha"], iframe[title*="captcha" i], iframe[title*="challenge" i], .octocaptcha, [id*="arkose" i], [class*="arkose" i], [data-hcaptcha-widget-id], [data-sitekey], div[class*="turnstile"]'))
+    // Reddit always has an invisible reCAPTCHA anchor frame; only a visible puzzle is a stop.
+    const redditCaptcha = reddit && [...document.querySelectorAll('.rc-imageselect-payload, iframe[title*="challenge" i], iframe[src*="bframe"]')].some(visible)
+    const captcha = reddit ? Boolean(redditCaptcha) : Boolean(dd || document.querySelector('iframe[src*="captcha"], iframe[src*="arkoselabs"], iframe[src*="funcaptcha"], iframe[src*="octocaptcha"], iframe[title*="captcha" i], iframe[title*="challenge" i], .octocaptcha, [id*="arkose" i], [class*="arkose" i], [data-hcaptcha-widget-id], [data-sitekey], div[class*="turnstile"]'))
     const heading = document.querySelector('h1, h2, [role="heading"]')
-    const errors = [...document.querySelectorAll('[role="alert"], .flash-error, .error, [aria-invalid="true"]')]
+    const errors = [...document.querySelectorAll('[role="alert"], .flash-error, .error, [aria-invalid="true"], faceplate-helper-text')]
       .filter((e) => e.offsetWidth || e.offsetHeight || e.getClientRects().length)
       .map((e) => e.textContent || '').join(' ').replace(/\\s+/g, ' ').trim().slice(0, 300)
+    const shadow = reddit ? hosts.map((e) => e.shadowRoot && e.shadowRoot.textContent || '').join(' ') : ''
     const message = (errors
       ? [heading && heading.textContent, errors].filter(Boolean).join(' — ')
-      : (heading && heading.textContent) || document.body.innerText || ''
+      : (heading && heading.textContent) || document.body.innerText || shadow || ''
     ).replace(/\\s+/g, ' ').trim().slice(0, 400)
-    const order = { 'user[email]': 'email', email: 'code', otp: 'code', code: 'code', verification_code: 'code', 'launch_code[]': 'code', 'user[password]': 'password', 'user[login]': 'username', login: 'username', password: 'password' }
+    const order = reddit
+      ? { email: 'email', code: 'code', username: 'username', password: 'password' }
+      : { 'user[email]': 'email', email: 'code', otp: 'code', code: 'code', verification_code: 'code', 'launch_code[]': 'code', 'user[password]': 'password', 'user[login]': 'username', login: 'username', password: 'password' }
     const next = fields.map((f) => order[f]).find(Boolean) || undefined
     return { step, fields, next, captcha, message }
   })()`)) as SignupScreen
+
+  // Reddit's edge answers a failed device check with one sentence instead of a form.
+  if (/blocked by network security|whoa there, pardner/i.test(read.message) && read.fields.length === 0) {
+    return { ...read, blocked: true }
+  }
 
   // GitHub's secondary rate limit is a plain 429 body, not a form and not a captcha.
   if (/too many requests|secondary rate limit/i.test(`${read.message}`) && read.fields.length === 0) {
@@ -170,6 +190,8 @@ export async function screen(page: Page): Promise<SignupScreen> {
 export async function fill(page: Page, values: SignupFields): Promise<SignupScreen> {
   await dismissCookies(page).catch(() => {})
   const before = await screen(page)
+  // Reddit's inputs live in a faceplate host; clearing first matters for the suggestion it prefills the username with.
+  if (before.step.startsWith('reddit')) return fillReddit(page, values, before)
   let filled = 0
   for (const [name, key] of [['user[email]', 'email'], ['email', 'code'], ['otp', 'code'], ['code', 'code'], ['verification_code', 'code'], ['user[password]', 'password'], ['user[login]', 'username'], ['password', 'password'], ['login', 'username']] as const) {
     const value = values[key]
@@ -223,6 +245,45 @@ export async function fill(page: Page, values: SignupFields): Promise<SignupScre
   return screen(page)
 }
 
+/** Fill Reddit's faceplate inputs (they are inside shadow roots), then press Continue. */
+async function fillReddit(page: Page, values: SignupFields, before: SignupScreen): Promise<SignupScreen> {
+  const wanted: Array<[string, string | undefined]> = [
+    ['email', values.email],
+    ['code', values.code],
+    ['username', values.username],
+    ['password', values.password],
+  ]
+  let filled = 0
+  for (const [name, value] of wanted) {
+    if (!value || !before.fields.includes(name)) continue
+    const host = page.locator(`faceplate-text-input[name="${name}"]:visible`).first()
+    await host.waitFor({ state: 'visible', timeout: STEP_TIMEOUT })
+    await host.click({ timeout: 10_000 }).catch(async () => {
+      // A covered host still has an input that can take focus.
+      await host.evaluate((el) => (el.shadowRoot?.querySelector('input') as HTMLInputElement | null)?.focus()).catch(() => {})
+    })
+    await page.waitForTimeout(150)
+    await page.keyboard.press('Control+A').catch(() => {})
+    await page.keyboard.type(value, { delay: 30 })
+    filled++
+  }
+  if (!filled) return before
+
+  const button = page.locator('button:visible').filter({ hasText: 'Continue' }).first()
+  if (await button.count()) {
+    // Reddit validates the field asynchronously (IsEmailValidForRegistration, IsUsernameValidForRegistration).
+    for (let i = 0; i < 30 && (await button.isDisabled().catch(() => false)); i++) await page.waitForTimeout(200)
+    await button.click({ timeout: 15_000 }).catch(async () => {
+      await button.evaluate((b) => (b as HTMLButtonElement).click()).catch(() => {})
+    })
+  } else {
+    await page.keyboard.press('Enter').catch(() => {})
+  }
+  await page.waitForLoadState('domcontentloaded', { timeout: STEP_TIMEOUT }).catch(() => {})
+  await page.waitForTimeout(4_000)
+  return screen(page)
+}
+
 /** A PNG in the gremlin's home, for a human or a vision model to look at. The path is the tool's answer. */
 export async function snapshot(page: Page, name: string): Promise<string> {
   const path = homeFile(`signup-${name}.png`)
@@ -233,8 +294,63 @@ export async function snapshot(page: Page, name: string): Promise<string> {
 
 /** The proof the account finished: a logged-in page whose cookie jar carries the session. */
 export async function signedIn(page: Page): Promise<boolean> {
-  const cookies = await page.context().cookies('https://github.com')
-  return cookies.some((c) => c.name === 'logged_in' && c.value === 'yes')
+  const url = page.url()
+  const cookies = await page.context().cookies()
+  const github = cookies.some((c) => c.domain.endsWith('github.com') && c.name === 'logged_in' && c.value === 'yes')
+  const reddit = cookies.some((c) => c.domain.endsWith('reddit.com') && c.name === 'reddit_session')
+  // A persistent profile can hold both sessions; only the site the page is on answers for this flow.
+  if (url.includes('github.com')) return github
+  if (url.includes('reddit.com')) return reddit
+  return github || reddit
+}
+
+/** The Reddit login the browser's cookie jar answers for (after signup, Reddit may have adjusted the username). */
+export async function redditMe(page: Page): Promise<{ name: string } | undefined> {
+  const out = (await page.evaluate(`(async () => {
+    const r = await fetch('/api/me.json', { credentials: 'include' })
+    return { status: r.status, body: await r.text() }
+  })()`)) as { status: number; body: string }
+  if (out.status !== 200) return undefined
+  try {
+    const d = JSON.parse(out.body) as { data?: { name?: string } }
+    return d.data?.name ? { name: d.data.name } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The cookies a platform set, as the header a plain fetch sends. Stored so checks do not need the browser. */
+export async function cookieHeader(page: Page, url: string): Promise<string> {
+  const cookies = await page.context().cookies(url)
+  return cookies.map((c) => `${c.name}=${c.value}`).join('; ')
+}
+
+/** The browser's user agent, sent with the stored cookies: Reddit's edge ties the two together. */
+export const userAgent = (page: Page): Promise<string> => page.evaluate('navigator.userAgent') as Promise<string>
+
+/** Write the public profile description through the same mutation the settings page uses. */
+export async function redditDescribe(page: Page, handle: string, description: string): Promise<boolean> {
+  return page.evaluate(`(async ([handle, description]) => {
+    const csrf = (document.cookie.match(/(?:^|; )csrf_token=([^;]+)/) || [])[1] || ''
+    const about = await fetch('/r/u_' + encodeURIComponent(handle) + '/about.json?x=' + Date.now(), { credentials: 'include', cache: 'no-store' })
+    if (!about.ok) return false
+    const body = await about.json()
+    const subredditId = body && body.data && body.data.name
+    if (!subredditId) return false
+    const r = await fetch('/svc/shreddit/graphql', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        csrf_token: csrf,
+        operation: 'UpdateSubredditSettings',
+        variables: { input: { subredditId, publicDescription: description } },
+      }),
+    })
+    if (!r.ok) return false
+    const out = await r.json().catch(() => null)
+    return Boolean(out && out.data && out.data.updateSubredditSettings && out.data.updateSubredditSettings.ok)
+  })(${JSON.stringify(handle)}, ${JSON.stringify(description)}))`) as Promise<boolean>
 }
 
 // ── the settings pages (token and 2FA adoption) need a little more than the signup screens ─────────────────────
@@ -316,3 +432,16 @@ export const signupBrowser: SignupBrowser<Page> = { open, screen, fill, snapshot
 
 /** The real browser, as the post-signup adoption sees it. */
 export const adoptBrowser: AdoptBrowser<Page> = { goto, text, content, fill: fillSelector, check, click, clickText, wait, snapshot, signedIn, signIn }
+
+/** The real browser, as the Reddit flow sees it: the signup screens plus the account and profile reads. */
+export const redditBrowser: RedditBrowser<Page> = {
+  open,
+  screen,
+  fill,
+  snapshot,
+  signedIn,
+  me: redditMe,
+  cookies: (page) => cookieHeader(page, 'https://www.reddit.com'),
+  userAgent,
+  describe: redditDescribe,
+}
