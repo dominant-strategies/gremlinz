@@ -60,6 +60,28 @@ type Page = import('playwright-core').Page
 // A persistent launch returns the context itself, not a Browser (camoufox's `persistent_context: true` overload).
 let launched: Context | undefined
 
+/**
+ * X answers each onboarding step with a binary frame, and a refusal's reason is plain text inside it — the page itself
+ * only says "See what's happening", so a lost click and a rejected address look the same without this.
+ */
+const refusals = new WeakMap<Page, string>()
+const ONBOARDING_ACTION = '/onboarding/web/actions/'
+
+/** Listen for a step's answer, and keep the reason when X refused it. A later accepted step clears it. */
+function watchFlow(page: Page): void {
+  page.on('response', (response) => {
+    if (!response.url().includes(ONBOARDING_ACTION)) return
+    void response.body().then((body) => {
+      const text = body.toString('latin1')
+      if (/sorry, something is not right|different method to sign up/i.test(text)) {
+        refusals.set(page, 'Sorry, something is not right. Please try using a different method to sign up.')
+      } else {
+        refusals.delete(page)
+      }
+    }).catch(() => {})
+  })
+}
+
 /** The launch, from the environment: the gremlin's own profile, and its proxy when it has one. */
 const options = () => {
   const proxy = process.env.GREMLIN_BROWSER_PROXY
@@ -98,6 +120,7 @@ export async function close() {
 /** A fresh page at the URL; the caller pages through the form. */
 export async function open(url: string): Promise<Page> {
   const page = await (await context()).newPage()
+  watchFlow(page)
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: STEP_TIMEOUT }).catch(() => {})
   await dismissCookies(page).catch(() => {})
   return page
@@ -141,7 +164,7 @@ export async function screen(page: Page): Promise<SignupScreen> {
       /verify_code/.test(hash) || xHas('input[aria-label="Verification code"]') ? 'x-code' :
       /signup_dob|date_of_birth/.test(hash) || xHas('select[name="date_of_birth-month"]') ? 'x-dob' :
       /preferences/.test(hash) || /privacy preferences/i.test(xText) ? 'x-preferences' :
-      /interests/.test(hash) ? 'x-interests' :
+      /interests|pick your interests/i.test(location.href) || /pick a few topics|pick your interests/i.test(xText) ? 'x-interests' :
       /enter_phone|signup_phone/.test(hash) ? 'x-phone' :
       /liveness/.test(hash) ? 'x-liveness' :
       (xHas('input[name="username"]') && xHas('input[name="password"]')) ? 'x-account' :
@@ -149,6 +172,8 @@ export async function screen(page: Page): Promise<SignupScreen> {
       /enter your phone|add a phone number/i.test(xText) ? 'x-phone' :
       /confirm you.re a human|confirm with face|take a selfie|liveness/i.test(xText) ? 'x-liveness' :
       location.pathname === '/home' ? 'x-home' :
+      // The app shell paints before the onboarding URL hands over to /home; the timeline is the proof it finished.
+      /Home\s+Explore\s+Notifications/i.test(xText) || /For you\s+Following/i.test(xText) ? 'x-home' :
       /what do you want to see|choose your interests|pick a few topics/i.test(xText) ? 'x-interests' :
       'x'
     ) : ''
@@ -226,6 +251,11 @@ export async function screen(page: Page): Promise<SignupScreen> {
       }
     }
     return { ...read, message: 'DataDome device check (no explanation shown)' }
+  }
+  // X's page copy does not change when a step is refused; the answer to the action carries the reason.
+  const refusal = refusals.get(page)
+  if (refusal && read.step.startsWith('x') && !read.message.includes('different method')) {
+    return { ...read, message: `${read.message} — ${refusal}`.trim() }
   }
   return read
 }
@@ -363,6 +393,8 @@ async function typeX(page: Page, selector: string, value: string): Promise<boole
 
 /** Fill X's onboarding screen (email, code, birthday, account, preferences, interests) and move on. */
 async function fillX(page: Page, values: SignupFields, before: SignupScreen): Promise<SignupScreen> {
+  // Only the answer to this attempt should explain why a screen did not move.
+  refusals.delete(page)
   let filled = 0
   if (before.step === 'x-email' && values.email) {
     if (await typeX(page, 'input[name="username_or_email"]', values.email)) filled++
@@ -673,6 +705,17 @@ export const redditBrowser: RedditBrowser<Page> = {
   describe: redditDescribe,
 }
 
+/** Start X's liveness check. Hand motion needs only movement in the frame, which the fake camera supplies. */
+export async function confirmLiveness(page: Page): Promise<boolean> {
+  for (const label of [/^Confirm with hand motion$/i, /^Confirm with face$/i]) {
+    const control = page.locator('button:visible, [role="button"]:visible').filter({ hasText: label }).last()
+    if (!(await control.count())) continue
+    await control.scrollIntoViewIfNeeded().catch(() => {})
+    if (await control.click({ timeout: 10_000, force: true }).then(() => true).catch(() => false)) return true
+  }
+  return false
+}
+
 /** The real browser, as the X flow sees it: the signup screens, the session, and the proof post. */
 export const xBrowser: XBrowser<Page> = {
   open,
@@ -680,6 +723,8 @@ export const xBrowser: XBrowser<Page> = {
   fill,
   snapshot,
   signedIn,
+  closePage: (page) => page.close().then(() => {}).catch(() => {}),
+  liveness: confirmLiveness,
   me: xMe,
   cookies: (page) => cookieHeader(page, 'https://x.com'),
   userAgent,

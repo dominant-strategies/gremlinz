@@ -640,12 +640,15 @@ export function registerSocialTools(server: McpServer, deps: SocialDeps = {}) {
       ].filter(Boolean).join('\n'))
     }
 
+    const refused = /different method to sign up/i.test(out.screen.message)
     return fail([
       `X sign-up stopped at "${out.screen.step}": ${out.detail ?? 'unknown reason'}.`,
       `The screen says: ${out.screen.message || '(no text)'}`,
       where,
       '',
-      'Fix that screen and call x_signup action=resume.',
+      refused
+        ? 'X refused this attempt but often accepts the same address on the next one; call x_signup action=resume. If it keeps refusing, wait a few minutes or set GREMLIN_BROWSER_PROXY to a residential proxy, then call action=restart.'
+        : 'Fix that screen and call x_signup action=resume.',
     ].filter(Boolean).join('\n'))
   })
 

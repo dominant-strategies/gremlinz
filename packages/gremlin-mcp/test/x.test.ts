@@ -58,6 +58,24 @@ describe('XSignup', () => {
     expect(out.secrets.password.length).toBeGreaterThan(20)
   })
 
+  it('retries an address X refused and carries on once it is accepted', async () => {
+    const page = start()
+    const browser = new FakeX(page)
+    const original = browser.fill.bind(browser)
+    let attempts = 0
+    browser.fill = async (p, values) => {
+      if (values.email && attempts++ < 2) {
+        p.fills.push(values)
+        p.screen = screen({ step: 'x-email', fields: ['username_or_email'], next: 'email', message: 'Sorry, something is not right. Please try using a different method to sign up.' })
+        return p.screen
+      }
+      return original(p, values)
+    }
+    const out = await run(browser).start()
+    expect(out.status).toBe('done')
+    expect(page.fills.filter((f) => f.email)).toHaveLength(3)
+  })
+
   it('replaces a taken username and keeps the password', async () => {
     const page = start()
     const browser = new FakeX(page)
@@ -95,6 +113,20 @@ describe('XSignup', () => {
     const out = await run(browser).start()
     expect(out.status).toBe('liveness')
     expect(out.screenshot).toBe('/home/signup-captcha.png')
+  })
+
+  it('continues when the liveness check passes', async () => {
+    const page = start()
+    const browser = new FakeX(page)
+    const original = browser.fill.bind(browser)
+    let asked = false
+    browser.fill = async (p, values) => {
+      if (values.email && !asked) { asked = true; p.fills.push(values); p.screen = screen({ step: 'x-liveness', fields: ['liveness'], message: "Confirm you're a human" }); return p.screen }
+      return original(p, values)
+    }
+    browser.liveness = async (p) => { p.screen = screen({ step: 'x-code', fields: ['verification_code'], next: 'code' }); return true }
+    const out = await run(browser).start()
+    expect(out.status).toBe('done')
   })
 
   it('reports a network block without waiting for the modal', async () => {

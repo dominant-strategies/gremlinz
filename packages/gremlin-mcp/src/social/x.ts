@@ -15,6 +15,10 @@ import { newPassword, type SignupBrowser, type SignupDeps, type SignupOptions, t
 
 /** What the X flow needs beyond the signup screens: the account's login, its cookie jar, and the timeline. */
 export interface XBrowser<P = unknown> extends SignupBrowser<P> {
+  /** Close a page replaced by a fresh one. */
+  closePage?(page: P): Promise<void>
+  /** Start X's liveness check (hand motion first, then face); false when neither control is on the screen. */
+  liveness?(page: P): Promise<boolean>
   /** The login the web session answers for (the profile link on the home timeline). */
   me(page: P): Promise<{ name: string } | undefined>
   /** The cookies the session set, as a header a plain fetch can send. */
@@ -111,10 +115,11 @@ export class XSignup<P = unknown> {
   }
 
   private async run(): Promise<XSignupResult> {
-    const page = this.page!
+    let page = this.page!
     const poll = this.options.pollMs ?? DEFAULT_POLL_MS
     let screen = await this.settle()
     let usernameRetries = 0
+    let livenessTried = false
 
     for (let turn = 0; turn < 50; turn++) {
       if (screen.blocked) {
@@ -130,6 +135,23 @@ export class XSignup<P = unknown> {
           screenshot: await this.deps.browser.snapshot(page, 'phone'),
         })
       }
+      if (screen.step === 'x-liveness' && !livenessTried) {
+        livenessTried = true
+        const start = (this.deps.browser as XBrowser<P>).liveness
+        if (start && await start.call(this.deps.browser, page).catch(() => false)) {
+          // The check runs for a while and either hands over to the next screen or stays with a failure notice.
+          for (let wait = 0; wait < 30; wait++) {
+            await this.sleep(2_000)
+            const now = await this.deps.browser.screen(page)
+            if (now.step !== 'x-liveness' && now.step !== 'x') {
+              screen = now
+              break
+            }
+          }
+          if (screen.step !== 'x-liveness') continue
+          screen = await this.deps.browser.screen(page)
+        }
+      }
       if (screen.step === 'x-liveness') {
         return this.result('liveness', screen, {
           detail: 'X wants a face check before it will finish',
@@ -143,9 +165,20 @@ export class XSignup<P = unknown> {
       const before = key(screen)
       let next: SignupScreen
       switch (screen.step) {
-        case 'x-email':
+        case 'x-email': {
           next = await this.deps.browser.fill(page, { email: this.options.email })
+          // X's bot check sometimes answers "something is not right"; the same address is taken on a fresh page.
+          for (let retry = 0; retry < 2 && key(next) === before; retry++) {
+            await this.sleep(2_000)
+            // A refused form keeps its text but forgets the submit: a second click on it sends nothing.
+            const fresh = await this.deps.browser.open(SIGNUP)
+            await (this.deps.browser as XBrowser<P>).closePage?.(page).catch(() => {})
+            page = fresh as NonNullable<P>
+            this.page = page
+            next = await this.deps.browser.fill(page, { email: this.options.email })
+          }
           break
+        }
         case 'x-code': {
           const code = await this.waitForCode()
           if (!code) return this.result('timeout', screen, { detail: 'no verification code arrived in the mailbox', screenshot: await this.deps.browser.snapshot(page, 'timeout-code') })
