@@ -71,9 +71,14 @@ const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).pad
 
 /** Solve the challenge the auth service issues, the same way its own client does. */
 async function solve(challenge: string, difficulty: number, salt: string): Promise<{ powHex: string; nonce: string }> {
-  for (let nonce = 0n; ; nonce++) {
-    const hash = await digest(`${challenge}:${nonce}`, salt)
-    if (leadingZeroBits(hash, difficulty)) return { powHex: toHex(hash), nonce: nonce.toString() }
+  // The service gives the challenge a short life, so try several nonces at once: scrypt runs on the thread pool, and
+  // a single awaited hash uses one of its threads at a time.
+  const batch = 8
+  for (let base = 0; ; base += batch) {
+    const hashes = await Promise.all(Array.from({ length: batch }, (_, i) => digest(`${challenge}:${base + i}`, salt)))
+    for (let i = 0; i < batch; i++) {
+      if (leadingZeroBits(hashes[i]!, difficulty)) return { powHex: toHex(hashes[i]!), nonce: String(base + i) }
+    }
   }
 }
 
@@ -124,8 +129,10 @@ export interface AtomicAccount {
  */
 export async function atomicRegister(authUrl = AUTH, apiUrl = API): Promise<AtomicAccount> {
   let conflict = ''
-  // A generated name can collide with an existing inbox; the service answers 409, so ask for another name.
-  for (let attempt = 0; attempt < 4; attempt++) {
+  // A generated name can collide with an existing inbox, and a rate-limited network leaves the challenge unusable;
+  // either way the service answers 409 and the next attempt starts over with a new name and challenge.
+  for (let attempt = 0; attempt < 6; attempt++) {
+    if (attempt > 0) await sleep(3_000)
     const username = `gremlin${randomBytes(3).toString('hex')}`
     const challengeResponse = await post(`${authUrl}/api/v1/challenge`)
     if (!challengeResponse.ok) throw new Error(`atomic challenge ${challengeResponse.status}`)
@@ -138,8 +145,7 @@ export async function atomicRegister(authUrl = AUTH, apiUrl = API): Promise<Atom
       body: JSON.stringify({ powHex, nonce, username }),
     })
     if (r.status === 409) {
-      conflict = `atomic signup 409: ${(await r.text().catch(() => '')).slice(0, 200)}`
-      await sleep(1_500)
+      conflict = `atomic signup 409: ${(await r.text().catch(() => '')).slice(0, 400)}`
       continue
     }
     if (!r.ok) throw new Error(`atomic signup ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}`)
