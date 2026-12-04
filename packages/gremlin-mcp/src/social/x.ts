@@ -147,6 +147,8 @@ export class XSignup<P = unknown> {
               screen = now
               break
             }
+            // X says why the check failed; there is nothing to wait for after that.
+            if (/verification failed|couldn.t verify|camera denied/i.test(now.message)) break
           }
           if (screen.step !== 'x-liveness') continue
           screen = await this.deps.browser.screen(page)

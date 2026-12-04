@@ -10,6 +10,8 @@ let server: Server
 let authUrl = ''
 let apiUrl = ''
 const hits: string[] = []
+/** How many signup attempts the fake service refuses before accepting. */
+let rateLimitSignup = 0
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -24,6 +26,11 @@ beforeAll(async () => {
       req.on('end', () => {
         const parsed = JSON.parse(body) as { apiKey?: string; powHex?: string; nonce?: string; username?: string }
         if (typeof parsed.username === 'string') {
+          if (rateLimitSignup > 0) {
+            rateLimitSignup--
+            res.writeHead(429, { 'retry-after': '0' }).end()
+            return
+          }
           res.writeHead(200, { 'content-type': 'application/json', authorization: `Bearer ${jwt({ exp: Math.floor(Date.now() / 1000) + 600, sub: 'session' })}` })
             .end(JSON.stringify({ apiKey: 'key-new' }))
           return
@@ -91,6 +98,12 @@ describe('Atomic Mail', () => {
   it('reads one message in full', async () => {
     const body = await readMail(creds(), 'gremlin@atomicmail.ai', 'm1')
     expect(body.text).toContain('482913')
+  })
+
+  it('retries a rate-limited inbox creation once the service allows it', async () => {
+    rateLimitSignup = 1
+    const account = await atomicRegister(authUrl)
+    expect(account.apiKey).toBe('key-new')
   })
 
   it('creates an inbox with proof of work and keeps the key it returns', async () => {

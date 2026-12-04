@@ -93,10 +93,13 @@ const options = () => {
     user_data_dir: homeFile('browser'),
     humanize: process.env.GREMLIN_BROWSER_RAW ? false : true,
     i_know_what_im_doing: true,
-    // X's face check needs a camera. Firefox's fake stream stands in for one and skips the permission prompt.
+    // X's face check needs a camera. Firefox's fake stream stands in for one, and the default permissions skip the
+    // prompt (a "prompt" state is enough for some checks to call the camera denied).
     firefox_user_prefs: {
       'media.navigator.streams.fake': true,
       'media.navigator.permission.disabled': true,
+      'permissions.default.camera': 1,
+      'permissions.default.microphone': 1,
     },
     ...(proxy ? { proxy: { server: proxy.replace(/\/\/[^@/]+@/, '//'), ...(username ? { username, password } : {}) }, geoip: true } : {}),
   } as const
@@ -707,6 +710,12 @@ export const redditBrowser: RedditBrowser<Page> = {
 
 /** Start X's liveness check. Hand motion needs only movement in the frame, which the fake camera supplies. */
 export async function confirmLiveness(page: Page): Promise<boolean> {
+  // A failed attempt leaves "Try again" instead of the start controls; resuming should run the check afresh.
+  const retry = page.locator('button:visible, [role="button"]:visible').filter({ hasText: /^Try again$/i }).last()
+  if (await retry.count()) {
+    await retry.click({ timeout: 10_000, force: true }).catch(() => {})
+    await page.waitForTimeout(1_500)
+  }
   for (const label of [/^Confirm with hand motion$/i, /^Confirm with face$/i]) {
     const control = page.locator('button:visible, [role="button"]:visible').filter({ hasText: label }).last()
     if (!(await control.count())) continue

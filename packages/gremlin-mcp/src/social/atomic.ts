@@ -39,6 +39,15 @@ const decodeExpiry = (jwt: string): number => {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+/** POST with `retry-after` honoured a couple of times: creating inboxes is rate-limited per network. */
+async function post(url: string, init: RequestInit = {}): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch(url, { ...init, method: 'POST' })
+    if (r.status !== 429 || attempt >= 2) return r
+    await sleep(Math.min(Number(r.headers.get('retry-after') ?? 5), 30) * 1000)
+  }
+}
+
 const bearer = (r: Response): string => (r.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '')
 
 /** The scrypt digest, exactly as the auth service checks it. */
@@ -115,14 +124,13 @@ export interface AtomicAccount {
  */
 export async function atomicRegister(authUrl = AUTH, apiUrl = API): Promise<AtomicAccount> {
   const username = `gremlin${randomBytes(3).toString('hex')}`
-  const challengeResponse = await fetch(`${authUrl}/api/v1/challenge`, { method: 'POST' })
+  const challengeResponse = await post(`${authUrl}/api/v1/challenge`)
   if (!challengeResponse.ok) throw new Error(`atomic challenge ${challengeResponse.status}`)
   const challengeJwt = bearer(challengeResponse)
   const claims = JSON.parse(Buffer.from(challengeJwt.split('.')[1] ?? '', 'base64url').toString()) as { jti?: string; difficulty?: number }
   if (!claims.jti || typeof claims.difficulty !== 'number') throw new Error('atomic challenge malformed')
   const { powHex, nonce } = await solve(claims.jti, claims.difficulty, DEFAULT_SALT)
-  const r = await fetch(`${authUrl}/api/v1/session`, {
-    method: 'POST',
+  const r = await post(`${authUrl}/api/v1/session`, {
     headers: { 'content-type': 'application/json', authorization: `Bearer ${challengeJwt}` },
     body: JSON.stringify({ powHex, nonce, username }),
   })
