@@ -711,9 +711,10 @@ export const redditBrowser: RedditBrowser<Page> = {
 /** Start X's liveness check. Hand motion needs only movement in the frame, which the fake camera supplies. */
 export async function confirmLiveness(page: Page): Promise<boolean> {
   // A failed attempt leaves "Try again" instead of the start controls; resuming should run the check afresh.
+  let retried = false
   const retry = page.locator('button:visible, [role="button"]:visible').filter({ hasText: /^Try again$/i }).last()
   if (await retry.count()) {
-    await retry.click({ timeout: 10_000, force: true }).catch(() => {})
+    retried = await retry.click({ timeout: 10_000, force: true }).then(() => true).catch(() => false)
     await page.waitForTimeout(1_500)
   }
   for (const label of [/^Confirm with hand motion$/i, /^Confirm with face$/i]) {
@@ -722,7 +723,8 @@ export async function confirmLiveness(page: Page): Promise<boolean> {
     await control.scrollIntoViewIfNeeded().catch(() => {})
     if (await control.click({ timeout: 10_000, force: true }).then(() => true).catch(() => false)) return true
   }
-  return false
+  // "Try again" sometimes restarts the check without a second confirm screen.
+  return retried
 }
 
 /** The real browser, as the X flow sees it: the signup screens, the session, and the proof post. */

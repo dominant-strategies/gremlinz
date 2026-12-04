@@ -129,6 +129,27 @@ describe('XSignup', () => {
     expect(out.status).toBe('done')
   })
 
+  it('tries the liveness check again after X says it failed', async () => {
+    const page = start()
+    const browser = new FakeX(page)
+    const original = browser.fill.bind(browser)
+    let asked = false
+    browser.fill = async (p, values) => {
+      if (values.email && !asked) { asked = true; p.fills.push(values); p.screen = screen({ step: 'x-liveness', fields: ['liveness'], message: "Confirm you're a human" }); return p.screen }
+      return original(p, values)
+    }
+    let attempts = 0
+    browser.liveness = async (p) => {
+      attempts++
+      if (attempts === 1) { p.screen = screen({ step: 'x-liveness', fields: ['liveness'], message: "Confirm you're a human Verification failed We couldn't verify you're human. Try again" }); return true }
+      p.screen = screen({ step: 'x-code', fields: ['verification_code'], next: 'code' })
+      return true
+    }
+    const out = await run(browser).start()
+    expect(out.status).toBe('done')
+    expect(attempts).toBe(2)
+  })
+
   it('reports a network block without waiting for the modal', async () => {
     const page = start()
     page.screen = screen({ fields: [], blocked: true, message: 'Something went wrong. Try reloading.' })

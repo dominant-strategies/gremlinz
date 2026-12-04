@@ -138,7 +138,9 @@ export class XSignup<P = unknown> {
       if (screen.step === 'x-liveness' && !livenessTried) {
         livenessTried = true
         const start = (this.deps.browser as XBrowser<P>).liveness
-        if (start && await start.call(this.deps.browser, page).catch(() => false)) {
+        // X's check is flaky with a synthetic camera; a failed attempt offers "Try again", so take it a couple of times.
+        for (let attempt = 0; start && attempt < 3; attempt++) {
+          if (!(await start.call(this.deps.browser, page).catch(() => false))) break
           // The check runs for a while and either hands over to the next screen or stays with a failure notice.
           for (let wait = 0; wait < 30; wait++) {
             await this.sleep(2_000)
@@ -147,12 +149,13 @@ export class XSignup<P = unknown> {
               screen = now
               break
             }
-            // X says why the check failed; there is nothing to wait for after that.
+            // X says why the check failed; a retry is the only way forward.
             if (/verification failed|couldn.t verify|camera denied/i.test(now.message)) break
           }
-          if (screen.step !== 'x-liveness') continue
+          if (screen.step !== 'x-liveness') break
           screen = await this.deps.browser.screen(page)
         }
+        if (screen.step !== 'x-liveness') continue
       }
       if (screen.step === 'x-liveness') {
         return this.result('liveness', screen, {
