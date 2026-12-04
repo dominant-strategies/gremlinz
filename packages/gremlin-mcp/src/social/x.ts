@@ -167,6 +167,19 @@ export class XSignup<P = unknown> {
         return this.result('captcha', screen, { screenshot: await this.deps.browser.snapshot(page, `captcha-${screen.step}`) })
       }
 
+      // X leaves a bare shell (only the keyboard-shortcut tooltip) while the next screen mounts, which reads as an
+      // unknown screen; give it time to paint rather than calling a finished sign-up stuck.
+      if (screen.step === 'x') {
+        for (let waited = 0; screen.step === 'x' && waited < 60; waited++) {
+          await this.sleep(poll)
+          screen = await this.deps.browser.screen(page)
+        }
+        if (screen.step === 'x') {
+          return this.result('stuck', screen, { detail: screen.message || 'no screen this flow knows how to fill', screenshot: await this.deps.browser.snapshot(page, 'stuck-x') })
+        }
+        continue
+      }
+
       const before = key(screen)
       let next: SignupScreen
       switch (screen.step) {

@@ -115,6 +115,25 @@ describe('XSignup', () => {
     expect(out.screenshot).toBe('/home/signup-captcha.png')
   })
 
+  it('waits out a bare app shell before calling the flow stuck', async () => {
+    const page = start()
+    const browser = new FakeX(page)
+    const originalFill = browser.fill.bind(browser)
+    browser.fill = async (p, values) => {
+      const out = await originalFill(p, values)
+      // After the last picker X shows an empty shell; the timeline mounts a few reads later.
+      if (values.proceed === 'skip') p.screen = screen({ step: 'x', fields: [], message: 'To view keyboard shortcuts, press question markView keyboard shortcuts' })
+      return out
+    }
+    let reads = 0
+    browser.screen = async (p) => {
+      if (p.screen.step === 'x' && ++reads >= 3) p.screen = screen({ step: 'x-home', fields: ['home'] })
+      return p.screen
+    }
+    const out = await run(browser).start()
+    expect(out.status).toBe('done')
+  })
+
   it('continues when the liveness check passes', async () => {
     const page = start()
     const browser = new FakeX(page)
