@@ -20,7 +20,7 @@ import { listMail, readMail, verificationCode, type MailCredential } from '../so
 import { disposableInbox } from '../social/bootstrap.js'
 import { CONFIRM_LINK, openResendAccount, type ResendAccount } from '../social/resend-signup.js'
 import { untrusted } from '../board.js'
-import { redditDescribe, tokenFor } from '../social/fetch.js'
+import { redditDescribe, tokenFor, xProfileHtml } from '../social/fetch.js'
 import { socialStore, publicView, type SocialStore } from '../social/store.js'
 import { GithubSignup, newPassword, type SignupBrowser } from '../social/signup.js'
 import { RedditSignup, type RedditBrowser } from '../social/reddit.js'
@@ -640,7 +640,9 @@ export function registerSocialTools(server: McpServer, deps: SocialDeps = {}) {
     const b = s.load().bindings.filter((x) => x.channel === 'x').at(-1)
     if (!description && !b) return fail('No X binding yet; run x_signup or social_connect x first.')
     const live = s.live('x')
-    if (live && !description && live.challenge === b!.challenge) return text(`The proof is already posted and pinned on ${cred.username}'s profile.`)
+    // The public profile page proves the post is there even when the browser session is rate-limited.
+    const already = live ? live.challenge === b!.challenge : description ? false : (await xProfileHtml(cred.username, cred.userAgent)).includes(placementText(b!))
+    if (already && !description) return text(`The proof is already posted and pinned on ${cred.username}'s profile.`)
     const proof = description ?? `${placementText(b!)}\n${b!.sig}`
     const match = description ?? placementText(b!)
     const page = await xPage(cred)

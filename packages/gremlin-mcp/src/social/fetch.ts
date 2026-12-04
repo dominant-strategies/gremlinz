@@ -225,6 +225,19 @@ function tweetTexts(node: unknown, out: string[] = []): string[] {
   return out
 }
 
+/**
+ * The public profile page, read without the session: X renders the posts into it, and a fresh account's GraphQL read
+ * quota runs out long before the public page does. No cookies: a stale session makes Cloudflare answer with a check.
+ */
+export async function xProfileHtml(handle: string, userAgent?: string): Promise<string> {
+  try {
+    const r = await fetch(`${xWeb()}/${encodeURIComponent(handle)}`, {
+      headers: { accept: 'text/html,application/xhtml+xml', 'accept-language': 'en', ...(userAgent ? { 'user-agent': userAgent } : {}) },
+    })
+    return r.ok ? await r.text() : ''
+  } catch { return '' }
+}
+
 /** The account's own recent posts, read through the web GraphQL; the proof is the one carrying `@@`. */
 export async function xAnswerWithCreds(creds: Record<string, string> | undefined, me: ChannelIdentity | null): Promise<ChannelAnswer> {
   if (!creds?.cookies || !me?.id) return {}
@@ -234,9 +247,10 @@ export async function xAnswerWithCreds(creds: Record<string, string> | undefined
     userId: me.id, count: 20, includePromotedContent: true, withQuickPromoteEligibilityTweetFields: true, withVoice: true,
   }, headers)
   const texts = [...new Set(tweetTexts(out?.data ?? out))]
-  if (texts.length === 0) return {}
   // Every post is offered: an older proof carries a different nonce, so only this binding's line can match.
-  return { text: texts.join('\n') }
+  if (texts.length > 0) return { text: texts.join('\n') }
+  const html = await xProfileHtml(me.handle, creds.userAgent)
+  return html ? { text: html } : {}
 }
 
 /** Reddit: the profile body carries the name the account belongs to, and the about text. */

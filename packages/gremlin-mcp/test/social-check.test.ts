@@ -115,6 +115,24 @@ describe('re-checking bindings', () => {
     delete process.env.GREMLIN_X_WEB
   })
 
+  it('falls back to the public profile page when the timeline read is limited', async () => {
+    const w = Wallet.createRandom()
+    const b: Binding = { ...(await begin(w.address, 'x', 'gremlin_7', hdSigner(w as never))), verified: { at: 'x', checked: 'x' } }
+    current = b
+    process.env.GREMLIN_X_WEB = base
+    routes = {
+      '/i/api/graphql/AMIBMjtxEEATh4z8V9GtRg/UserByScreenName': () => ({ data: { user: { result: { rest_id: '42', core: { screen_name: 'gremlin_7' } } } } }),
+      '/i/api/graphql/ZFKu1DFS63hgrkLzR3Hsdw/UserOriginalsTimeline': () => ({ data: { user: { result: { timeline: { timeline: { instructions: [] } } } } } }),
+      '/gremlin_7': () => `<html><body><article>@@ ${placementText(b)} ${b.sig}</article></body></html>`,
+    }
+    const s = fresh()
+    s.save({ ...s.load(), credentials: { x: { cookies: 'auth_token=test; ct0=csrf; twid=u%3D42', userAgent: 'UA' } } })
+    s.put(b)
+    const ok = await check(env(s), b)
+    expect(ok.stale).toBeNull()
+    delete process.env.GREMLIN_X_WEB
+  })
+
   it('only re-checks when a day has passed', async () => {
     const b = await xBinding()
     current = b
