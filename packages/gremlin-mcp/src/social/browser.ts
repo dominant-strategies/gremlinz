@@ -120,10 +120,75 @@ export async function close() {
   await b?.close().catch(() => {})
 }
 
+/**
+ * X's liveness check can ask for hand motion, but Firefox's fake camera paints a still test pattern, so nothing moves.
+ * Replace the camera with a canvas that shows a hand moving across a dim room: the challenge sees motion, and the
+ * frame still changes like a real sensor's would.
+ */
+async function movingCamera(page: Page): Promise<void> {
+  await page.addInitScript(`(() => {
+    const media = navigator.mediaDevices
+    if (!media || media.__movingHand) return
+    media.__movingHand = true
+    const original = media.getUserMedia.bind(media)
+    const scene = () => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 640
+      canvas.height = 480
+      const ctx = canvas.getContext('2d')
+      const t0 = performance.now()
+      const draw = () => {
+        const t = (performance.now() - t0) / 1000
+        const bg = ctx.createLinearGradient(0, 0, 0, canvas.height)
+        bg.addColorStop(0, '#2b3138')
+        bg.addColorStop(1, '#14171c')
+        ctx.fillStyle = bg
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+        ctx.save()
+        ctx.translate(320 + 170 * Math.sin(t * 1.3), 250 + 45 * Math.sin(t * 2.2 + 0.7))
+        ctx.rotate(0.3 * Math.sin(t * 1.7))
+        ctx.fillStyle = '#d8a37b'
+        ctx.beginPath()
+        ctx.ellipse(0, 25, 72, 88, 0, 0, Math.PI * 2)
+        ctx.fill()
+        for (let i = 0; i < 4; i++) ctx.fillRect(-60 + i * 33, -98 + Math.abs(i - 1.5) * 9, 25, 118)
+        ctx.fillStyle = '#c58d66'
+        ctx.beginPath()
+        ctx.ellipse(62, 42, 30, 76, -0.55, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.restore()
+        // Screen light and sensor noise keep the frame from looking like a still image.
+        ctx.fillStyle = 'rgba(255, 244, 222, ' + (0.035 + 0.03 * Math.sin(t * 6.3)) + ')'
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+        requestAnimationFrame(draw)
+      }
+      requestAnimationFrame(draw)
+      const stream = canvas.captureStream(30)
+      const track = stream.getVideoTracks()[0]
+      if (track) {
+        Object.defineProperty(track, 'label', { get: () => 'HD Webcam (04f2:b6d9)' })
+        const settings = track.getSettings.bind(track)
+        track.getSettings = () => ({ ...settings(), width: 640, height: 480, frameRate: 30, facingMode: 'user', deviceId: 'default' })
+      }
+      return stream
+    }
+    media.getUserMedia = async (constraints) => {
+      if (constraints && constraints.video === false) return original(constraints)
+      try {
+        return scene()
+      } catch {
+        return original(constraints)
+      }
+    }
+  })()`)
+}
+
 /** A fresh page at the URL; the caller pages through the form. */
 export async function open(url: string): Promise<Page> {
   const page = await (await context()).newPage()
   watchFlow(page)
+  const host = new URL(url).hostname
+  if (host.endsWith('x.com') || host.endsWith('twitter.com')) await movingCamera(page).catch(() => {})
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: STEP_TIMEOUT }).catch(() => {})
   await dismissCookies(page).catch(() => {})
   return page
