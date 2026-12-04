@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { atomicRegister } from '../src/social/atomic.js'
 import { listMail, readMail, verificationCode } from '../src/social/mail.js'
 
 /** A JWT-shaped string; the code only reads the payload and the service only echoes it. */
@@ -21,7 +22,12 @@ beforeAll(async () => {
       let body = ''
       req.on('data', (c) => { body += c })
       req.on('end', () => {
-        const parsed = JSON.parse(body) as { apiKey?: string; powHex?: string; nonce?: string }
+        const parsed = JSON.parse(body) as { apiKey?: string; powHex?: string; nonce?: string; username?: string }
+        if (typeof parsed.username === 'string') {
+          res.writeHead(200, { 'content-type': 'application/json', authorization: `Bearer ${jwt({ exp: Math.floor(Date.now() / 1000) + 600, sub: 'session' })}` })
+            .end(JSON.stringify({ apiKey: 'key-new' }))
+          return
+        }
         const ok = parsed.apiKey === 'key-1' && typeof parsed.powHex === 'string' && parsed.nonce === '0'
         res.writeHead(ok ? 200 : 401, { authorization: `Bearer ${jwt({ exp: Math.floor(Date.now() / 1000) + 600, sub: 'session' })}` }).end()
       })
@@ -85,5 +91,15 @@ describe('Atomic Mail', () => {
   it('reads one message in full', async () => {
     const body = await readMail(creds(), 'gremlin@atomicmail.ai', 'm1')
     expect(body.text).toContain('482913')
+  })
+
+  it('creates an inbox with proof of work and keeps the key it returns', async () => {
+    hits.length = 0
+    const account = await atomicRegister(authUrl)
+    expect(account.inboxId).toMatch(/^gremlin[0-9a-f]{6}$/)
+    expect(account.apiKey).toBe('key-new')
+    expect(account.session).toBeTruthy()
+    expect(hits).toContain('POST /api/v1/challenge')
+    expect(hits).toContain('POST /api/v1/session')
   })
 })

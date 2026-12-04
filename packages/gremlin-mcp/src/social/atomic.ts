@@ -9,7 +9,7 @@
  *
  * The API key, session and capability are credentials: they live in social.json and never go to the board.
  */
-import { scrypt } from 'node:crypto'
+import { randomBytes, scrypt } from 'node:crypto'
 import type { MailBody, MailCredential, MailMessage } from './mail.js'
 
 const AUTH = 'https://auth.atomicmail.ai'
@@ -95,6 +95,43 @@ async function session(creds: MailCredential): Promise<string> {
   if (!jwt) throw new Error('atomic session response had no token')
   sessions.set(key, { jwt, until: decodeExpiry(jwt) || Date.now() + 9 * 60_000 })
   return jwt
+}
+
+/** A new mailbox: the service's own client does the same proof of work, and the session it returns carries the key. */
+export interface AtomicAccount {
+  /** The local part; mail to `<inboxId>@atomicmail.ai` is this inbox. */
+  inboxId: string
+  /** The account's API key, which buys a session for as long as the gremlin keeps it. */
+  apiKey: string
+  session: string
+  authUrl: string
+  apiUrl: string
+}
+
+/**
+ * Create an inbox. There is no browser form and no human: an unattended scrypt proof of work buys a session, and the
+ * session's response hands back the API key that later renews it. The name is random and short (13 characters), inside
+ * the service's 5–21 character rule.
+ */
+export async function atomicRegister(authUrl = AUTH, apiUrl = API): Promise<AtomicAccount> {
+  const username = `gremlin${randomBytes(3).toString('hex')}`
+  const challengeResponse = await fetch(`${authUrl}/api/v1/challenge`, { method: 'POST' })
+  if (!challengeResponse.ok) throw new Error(`atomic challenge ${challengeResponse.status}`)
+  const challengeJwt = bearer(challengeResponse)
+  const claims = JSON.parse(Buffer.from(challengeJwt.split('.')[1] ?? '', 'base64url').toString()) as { jti?: string; difficulty?: number }
+  if (!claims.jti || typeof claims.difficulty !== 'number') throw new Error('atomic challenge malformed')
+  const { powHex, nonce } = await solve(claims.jti, claims.difficulty, DEFAULT_SALT)
+  const r = await fetch(`${authUrl}/api/v1/session`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${challengeJwt}` },
+    body: JSON.stringify({ powHex, nonce, username }),
+  })
+  if (!r.ok) throw new Error(`atomic signup ${r.status}`)
+  const sessionJwt = bearer(r)
+  const body = await r.json().catch(() => ({})) as { apiKey?: string; inboxId?: string; inbox?: string }
+  if (!sessionJwt || !body.apiKey) throw new Error('atomic signup returned no api key')
+  sessions.set(body.apiKey, { jwt: sessionJwt, until: decodeExpiry(sessionJwt) || Date.now() + 9 * 60_000 })
+  return { inboxId: body.inboxId ?? body.inbox ?? username, apiKey: body.apiKey, session: sessionJwt, authUrl, apiUrl }
 }
 
 /** Trade the session for a capability. `retry-after` is honoured once; Atomic Mail rate-limits aggressively. */

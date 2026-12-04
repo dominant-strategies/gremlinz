@@ -60,6 +60,7 @@ beforeAll(async () => {
   await createServer({
     social: {
       x: new FakeX({ signed: false, screen: screen({ step: 'x-email', fields: ['username_or_email'], next: 'email' }) }),
+      atomic: async () => ({ inboxId: 'gremlintest', apiKey: 'key-atomic', session: 'session', authUrl: 'https://auth.test', apiUrl: 'https://api.test' }),
       code: async () => '654321',
       sleep: async () => {},
       now: () => 0,
@@ -75,13 +76,14 @@ afterAll(async () => {
 
 describe('x_signup tool', () => {
   it('creates the account, stores the password and cookies, and posts and pins the proof', async () => {
-    const out = await call('x_signup')
+    const out = await call('x_signup', { mailbox: 'atomic' })
     expect(out).toContain('Created your X account gremlin_abcdef')
     expect(out).toContain('The proof is posted and pinned on your profile.')
     const f = JSON.parse(readFileSync(join(home, 'social.json'), 'utf8'))
     expect(f.credentials.x.username).toBe('gremlin_abcdef')
     expect(f.credentials.x.password.length).toBeGreaterThan(20)
-    expect(f.credentials.x.email).toMatch(/^x[0-9a-f]{6}@example\.resend\.app$/)
+    expect(f.credentials.x.email).toBe('gremlintest@atomicmail.ai')
+    expect(f.credentials.x.codeKey).toBe('key-atomic')
     expect(f.credentials.x.cookies).toContain('auth_token=test')
     expect(f.credentials.x.userAgent).toBe('UA')
     expect(out).not.toContain(f.credentials.x.password)

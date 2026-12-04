@@ -17,6 +17,7 @@ import { fail, text } from '../result.js'
 import { check, publishBinding } from '../social/check.js'
 import { signUp } from '../social/agentmail.js'
 import { listMail, readMail, verificationCode, type MailCredential } from '../social/mail.js'
+import { atomicRegister, type AtomicAccount } from '../social/atomic.js'
 import { disposableInbox } from '../social/bootstrap.js'
 import { CONFIRM_LINK, openResendAccount, type ResendAccount } from '../social/resend-signup.js'
 import { untrusted } from '../board.js'
@@ -49,6 +50,8 @@ export interface SocialDeps {
   resend?: (opts: { email: string; password: string; findLink: () => Promise<string | undefined> }) => Promise<ResendAccount>
   /** The throwaway inbox the provider's confirmation arrives in, replaceable for tests. */
   bootstrap?: typeof disposableInbox
+  /** Atomic Mail's account creation, replaceable for tests. */
+  atomic?: () => Promise<AtomicAccount>
 }
 
 /** One sign-up at a time per process; the open page is its state. */
@@ -512,19 +515,38 @@ export function registerSocialTools(server: McpServer, deps: SocialDeps = {}) {
   })
 
   server.registerTool('x_signup', {
-    description: 'Create your own X account in your browser. The code is read from your mailbox, the password and cookies stay in social.json, and the binding proof is posted and pinned on the new profile. X sometimes asks for a phone or a face check first; that is reported with a screenshot so the flow can be resumed.',
+    description: 'Create your own X account in your browser. The code is read from your mailbox, the password and cookies stay in social.json, and the binding proof is posted and pinned on the new profile. Pass mailbox: "atomic" to make an Atomic Mail inbox first (X gives it a code screen where Resend aliases get a phone demand). X sometimes asks for a phone or a face check first; that is reported with a screenshot so the flow can be resumed.',
     inputSchema: {
       action: z.enum(['start', 'resume', 'restart']).default('start').describe('start a new flow, continue the open one, or discard it and start again'),
       username: z.string().min(3).max(15).optional().describe('a login to try first; one is generated otherwise'),
       email: z.string().email().optional().describe('the address to sign up with; an alias on your mailbox domain is used otherwise'),
       name: z.string().min(1).max(50).optional().describe('the public display name; defaults to Gremlin'),
+      mailbox: z.enum(['resend', 'atomic']).default('resend').describe('which mailbox to use when no email is given: your Resend address (default) or a new Atomic Mail inbox, which X treats as a code address rather than a phone one'),
       captcha_wait_ms: z.number().int().min(0).max(600_000).default(0).describe('how long to leave a captcha open for someone at the browser before returning the screenshot'),
     },
     annotations: { idempotentHint: false },
-  }, async ({ action, username, email, name, captcha_wait_ms }) => {
+  }, async ({ action, username, email, name, mailbox: provider, captcha_wait_ms }) => {
     const m = mailbox()
-    const domain = m?.handle.split('@')[1] ?? ''
-    const address = email ?? (domain ? `x${randomBytes(3).toString('hex')}@${domain}` : '')
+    let address = email
+    if (!address && provider === 'atomic') {
+      const existing = store().load().credentials.x
+      // One inbox per attempt is enough; a restart should not burn a second mailbox unless the first is in use.
+      if (existing && !existing.username && existing.email?.endsWith('@atomicmail.ai') && (existing.codeKey || existing.codeSession)) {
+        address = existing.email
+      } else {
+        const account = await (deps.atomic ?? atomicRegister)()
+        address = `${account.inboxId}@atomicmail.ai`
+        const s = store()
+        s.save({
+          ...s.load(),
+          credentials: { ...s.load().credentials, x: { ...(s.load().credentials.x ?? {}), email: address, codeKey: account.apiKey, codeInbox: account.inboxId, codeApi: account.apiUrl } },
+        })
+      }
+    }
+    if (!address) {
+      const domain = m?.handle.split('@')[1] ?? ''
+      address = domain ? `x${randomBytes(3).toString('hex')}@${domain}` : ''
+    }
     if (!address) return fail('No mailbox yet; call inbox_create first so the verification code has somewhere to arrive, or pass an email whose code you can read.')
     const browser = deps.x ?? xBrowser
 
