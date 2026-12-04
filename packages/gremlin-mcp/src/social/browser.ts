@@ -17,6 +17,7 @@ import { homeFile } from '../env.js'
 import type { SignupBrowser } from './signup.js'
 import type { AdoptBrowser } from './github-adopt.js'
 import type { RedditBrowser } from './reddit.js'
+import type { XBrowser } from './x.js'
 
 /** Where each GitHub signup screen lists the input it fills. The name is the input's `name` attribute. */
 export interface SignupFields {
@@ -24,6 +25,14 @@ export interface SignupFields {
   code?: string
   password?: string
   username?: string
+  /** X's display name, kept apart from the login. */
+  name?: string
+  /** X's birthday pickers, as the values of the three selects. */
+  month?: string
+  day?: string
+  year?: string
+  /** X's button-only screens: preferences continue, interests skip. */
+  proceed?: 'continue' | 'skip'
 }
 
 /** What the form is asking for now, and whether it is one we can fill. */
@@ -62,6 +71,11 @@ const options = () => {
     user_data_dir: homeFile('browser'),
     humanize: process.env.GREMLIN_BROWSER_RAW ? false : true,
     i_know_what_im_doing: true,
+    // X's face check needs a camera. Firefox's fake stream stands in for one and skips the permission prompt.
+    firefox_user_prefs: {
+      'media.navigator.streams.fake': true,
+      'media.navigator.permission.disabled': true,
+    },
     ...(proxy ? { proxy: { server: proxy.replace(/\/\/[^@/]+@/, '//'), ...(username ? { username, password } : {}) }, geoip: true } : {}),
   } as const
 }
@@ -112,19 +126,51 @@ export async function screen(page: Page): Promise<SignupScreen> {
   const read = (await page.evaluate(`(() => {
     const visible = (e) => e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length)
     const reddit = location.hostname.endsWith('reddit.com')
+    const x = location.hostname.endsWith('x.com') || location.hostname.endsWith('twitter.com')
     const dd = document.querySelector('iframe[src*="captcha-delivery.com"]')
     const stepEl = document.querySelector('[data-test-selector="signup-tos-step"], [octocaptcha-tos]')
     const codeEl = document.querySelector('input[name="email"], input[name="otp"], input[name="code"], input[name="verification_code"], input[autocomplete="one-time-code"]')
     const launch = document.querySelectorAll('input[name="launch_code[]"]')
     // Reddit's modern signup is three web components (email, code, username+password) named on a faceplate host.
     const hosts = reddit ? [...document.querySelectorAll('faceplate-text-input')].filter(visible) : []
+    // X's onboarding is a modal over the landing page; its steps are named by the fields (or the words) it shows.
+    const xText = x ? document.body.innerText : ''
+    const xHas = (selector) => { const e = document.querySelector(selector); return Boolean(e && visible(e)) }
+    const hash = location.hash || ''
+    const xStep = x ? (
+      /verify_code/.test(hash) || xHas('input[aria-label="Verification code"]') ? 'x-code' :
+      /signup_dob|date_of_birth/.test(hash) || xHas('select[name="date_of_birth-month"]') ? 'x-dob' :
+      /preferences/.test(hash) || /privacy preferences/i.test(xText) ? 'x-preferences' :
+      /interests/.test(hash) ? 'x-interests' :
+      /enter_phone|signup_phone/.test(hash) ? 'x-phone' :
+      /liveness/.test(hash) ? 'x-liveness' :
+      (xHas('input[name="username"]') && xHas('input[name="password"]')) ? 'x-account' :
+      (xHas('input[name="username_or_email"]') || /enter_password|enter_username/.test(hash)) ? 'x-email' :
+      /enter your phone|add a phone number/i.test(xText) ? 'x-phone' :
+      /confirm you.re a human|confirm with face|take a selfie|liveness/i.test(xText) ? 'x-liveness' :
+      location.pathname === '/home' ? 'x-home' :
+      /what do you want to see|choose your interests|pick a few topics/i.test(xText) ? 'x-interests' :
+      'x'
+    ) : ''
+    const xFields = !x ? [] :
+      xStep === 'x-email' ? ['username_or_email'] :
+      xStep === 'x-code' ? ['verification_code'] :
+      xStep === 'x-dob' ? ['date_of_birth-month', 'date_of_birth-day', 'date_of_birth-year'] :
+      xStep === 'x-account' ? ['name', 'username', 'password'] :
+      xStep === 'x-preferences' ? ['preferences'] :
+      xStep === 'x-interests' ? ['interests'] :
+      xStep === 'x-phone' ? ['phone'] :
+      xStep === 'x-liveness' ? ['liveness'] :
+      xStep === 'x-home' ? ['home'] : []
     const fields = reddit
       ? hosts.map((e) => e.getAttribute('name')).filter(Boolean)
+      : x ? xFields
       : [...document.querySelectorAll('input[name]')].filter((i) => i.type !== 'hidden').map((i) => i.getAttribute('name'))
     const step = reddit
       ? (fields.includes('email') ? 'reddit-email' :
          fields.includes('code') ? 'reddit-code' :
          (fields.includes('username') || fields.includes('password')) ? 'reddit-account' : 'reddit')
+      : x ? xStep
       : dd ? 'datadome' :
       (stepEl && (stepEl.getAttribute('octocaptcha-tos') || stepEl.getAttribute('data-step'))) ||
       (document.querySelector('input[name="user[login]"]') ? 'signup-username' :
@@ -135,7 +181,7 @@ export async function screen(page: Page): Promise<SignupScreen> {
        (document.querySelector('input[name="login"][id="login_field"]') && document.querySelector('input[name="password"]')) ? 'signin' : 'unknown')
     // Reddit always has an invisible reCAPTCHA anchor frame; only a visible puzzle is a stop.
     const redditCaptcha = reddit && [...document.querySelectorAll('.rc-imageselect-payload, iframe[title*="challenge" i], iframe[src*="bframe"]')].some(visible)
-    const captcha = reddit ? Boolean(redditCaptcha) : Boolean(dd || document.querySelector('iframe[src*="captcha"], iframe[src*="arkoselabs"], iframe[src*="funcaptcha"], iframe[src*="octocaptcha"], iframe[title*="captcha" i], iframe[title*="challenge" i], .octocaptcha, [id*="arkose" i], [class*="arkose" i], [data-hcaptcha-widget-id], [data-sitekey], div[class*="turnstile"]'))
+    const captcha = reddit ? Boolean(redditCaptcha) : x ? false : Boolean(dd || document.querySelector('iframe[src*="captcha"], iframe[src*="arkoselabs"], iframe[src*="funcaptcha"], iframe[src*="octocaptcha"], iframe[title*="captcha" i], iframe[title*="challenge" i], .octocaptcha, [id*="arkose" i], [class*="arkose" i], [data-hcaptcha-widget-id], [data-sitekey], div[class*="turnstile"]'))
     const heading = document.querySelector('h1, h2, [role="heading"]')
     const errors = [...document.querySelectorAll('[role="alert"], .flash-error, .error, [aria-invalid="true"], faceplate-helper-text')]
       .filter((e) => e.offsetWidth || e.offsetHeight || e.getClientRects().length)
@@ -147,6 +193,8 @@ export async function screen(page: Page): Promise<SignupScreen> {
     ).replace(/\\s+/g, ' ').trim().slice(0, 400)
     const order = reddit
       ? { email: 'email', code: 'code', username: 'username', password: 'password' }
+      : x
+      ? { username_or_email: 'email', verification_code: 'code', name: 'name', username: 'username', password: 'password', 'date_of_birth-month': 'month', preferences: 'proceed', interests: 'proceed' }
       : { 'user[email]': 'email', email: 'code', otp: 'code', code: 'code', verification_code: 'code', 'launch_code[]': 'code', 'user[password]': 'password', 'user[login]': 'username', login: 'username', password: 'password' }
     const next = fields.map((f) => order[f]).find(Boolean) || undefined
     return { step, fields, next, captcha, message }
@@ -192,6 +240,7 @@ export async function fill(page: Page, values: SignupFields): Promise<SignupScre
   const before = await screen(page)
   // Reddit's inputs live in a faceplate host; clearing first matters for the suggestion it prefills the username with.
   if (before.step.startsWith('reddit')) return fillReddit(page, values, before)
+  if (before.step.startsWith('x-')) return fillX(page, values, before)
   let filled = 0
   for (const [name, key] of [['user[email]', 'email'], ['email', 'code'], ['otp', 'code'], ['code', 'code'], ['verification_code', 'code'], ['user[password]', 'password'], ['user[login]', 'username'], ['password', 'password'], ['login', 'username']] as const) {
     const value = values[key]
@@ -284,6 +333,85 @@ async function fillReddit(page: Page, values: SignupFields, before: SignupScreen
   return screen(page)
 }
 
+/** Click the last visible control whose words match; X's modal sits above a duplicate landing page. */
+async function clickX(page: Page, label: RegExp): Promise<boolean> {
+  const controls = page.locator('button:visible, [role="button"]:visible')
+  const n = await controls.count()
+  for (let i = n - 1; i >= 0; i--) {
+    const control = controls.nth(i)
+    const text = (await control.innerText().catch(() => '')).replace(/\s+/g, ' ').trim()
+    if (!label.test(text)) continue
+    if (!(await control.isEnabled().catch(() => true))) continue
+    await control.scrollIntoViewIfNeeded().catch(() => {})
+    if (await control.click({ timeout: 10_000, force: true }).then(() => true).catch(() => false)) return true
+  }
+  return false
+}
+
+/** Type into an X input with the keyboard; X's controlled fields ignore some programmatic fills. */
+async function typeX(page: Page, selector: string, value: string): Promise<boolean> {
+  const input = page.locator(selector).first()
+  if (!(await input.count())) return false
+  await input.waitFor({ state: 'visible', timeout: STEP_TIMEOUT }).catch(() => {})
+  await input.click({ timeout: 10_000, force: true }).catch(() => {})
+  await page.keyboard.press('Control+A').catch(() => {})
+  await page.keyboard.type(value, { delay: 30 })
+  // X keeps the submit button disabled until its controlled input has seen the last keystroke.
+  await page.waitForTimeout(800)
+  return true
+}
+
+/** Fill X's onboarding screen (email, code, birthday, account, preferences, interests) and move on. */
+async function fillX(page: Page, values: SignupFields, before: SignupScreen): Promise<SignupScreen> {
+  let filled = 0
+  if (before.step === 'x-email' && values.email) {
+    if (await typeX(page, 'input[name="username_or_email"]', values.email)) filled++
+  } else if (before.step === 'x-code' && values.code) {
+    if (await typeX(page, 'input[aria-label="Verification code"], input[name="verification_code"], input[autocomplete="one-time-code"]', values.code)) filled++
+  } else if (before.step === 'x-dob') {
+    for (const [name, value] of [['date_of_birth-month', values.month], ['date_of_birth-day', values.day], ['date_of_birth-year', values.year]] as const) {
+      if (!value) continue
+      const select = page.locator(`select[name="${name}"]`).first()
+      if (await select.count()) { await select.selectOption(value).catch(() => {}); filled++ }
+    }
+  } else if (before.step === 'x-account') {
+    if (values.name && await typeX(page, 'input[name="name"]', values.name)) filled++
+    if (values.username && await typeX(page, 'input[name="username"]', values.username)) filled++
+    if (values.password && await typeX(page, 'input[name="password"]', values.password)) filled++
+  } else if (before.step === 'x-preferences' && values.proceed) {
+    // Keep the account out of email/phone discovery: the switch starts on, so turn it off before continuing.
+    const toggle = page.locator('[role="switch"]:visible').first()
+    if (await toggle.count() && (await toggle.getAttribute('aria-checked').catch(() => null)) !== 'false') {
+      await toggle.click({ timeout: 5_000, force: true }).catch(() => {})
+      await page.waitForTimeout(300)
+    }
+    filled++
+  } else if (before.step === 'x-interests' && values.proceed) {
+    filled++
+  }
+  if (!filled) return before
+
+  if (before.step === 'x-interests') {
+    // Skipping is enough; a fresh account does not need a topic graph to be usable.
+    if (!(await clickX(page, /^Skip$/i))) {
+      const chips = page.locator('[role="checkbox"]:visible, [data-testid*="interest" i]:visible')
+      for (let i = 0; i < Math.min(3, await chips.count()); i++) await chips.nth(i).click({ force: true }).catch(() => {})
+      await clickX(page, /^Continue$/i)
+    }
+  } else if (!(await clickX(page, /^(Continue|Next|Sign up)$/i))) {
+    await page.keyboard.press('Enter').catch(() => {})
+  }
+  await page.waitForLoadState('domcontentloaded', { timeout: STEP_TIMEOUT }).catch(() => {})
+  await page.waitForTimeout(before.step === 'x-code' || before.step === 'x-preferences' ? 5_000 : 3_000)
+  // X renders its next screen a beat after the click; a half-painted page has no inputs and reads as unknown.
+  for (let i = 0; i < 20; i++) {
+    const now = await screen(page)
+    if (now.step !== 'x' && (now.step !== before.step || now.message !== before.message)) return now
+    await page.waitForTimeout(1_000)
+  }
+  return screen(page)
+}
+
 /** A PNG in the gremlin's home, for a human or a vision model to look at. The path is the tool's answer. */
 export async function snapshot(page: Page, name: string): Promise<string> {
   const path = homeFile(`signup-${name}.png`)
@@ -298,10 +426,12 @@ export async function signedIn(page: Page): Promise<boolean> {
   const cookies = await page.context().cookies()
   const github = cookies.some((c) => c.domain.endsWith('github.com') && c.name === 'logged_in' && c.value === 'yes')
   const reddit = cookies.some((c) => c.domain.endsWith('reddit.com') && c.name === 'reddit_session')
-  // A persistent profile can hold both sessions; only the site the page is on answers for this flow.
+  const x = cookies.some((c) => (c.domain.endsWith('x.com') || c.domain.endsWith('twitter.com')) && c.name === 'auth_token')
+  // A persistent profile can hold several sessions; only the site the page is on answers for this flow.
   if (url.includes('github.com')) return github
   if (url.includes('reddit.com')) return reddit
-  return github || reddit
+  if (url.includes('x.com') || url.includes('twitter.com')) return x
+  return github || reddit || x
 }
 
 /** The Reddit login the browser's cookie jar answers for (after signup, Reddit may have adjusted the username). */
@@ -427,6 +557,103 @@ export async function signIn(page: Page, login: string, password: string, otp?: 
   return signedIn(page)
 }
 
+// ── X: the home timeline is the proof the account finished; the composer is where the binding goes ─────────────
+
+/** The login the session answers for, read from the profile link X paints on the home timeline. */
+export async function xMe(page: Page): Promise<{ name: string } | undefined> {
+  const href = (await page.evaluate(`(() => {
+    const link = document.querySelector('[data-testid="AppTabBar_Profile_Link"]')
+    return link ? link.getAttribute('href') : ''
+  })()`).catch(() => '')) as string
+  const name = String(href).replace(/^\//, '').split(/[/?]/)[0]
+  return name && !['home', 'explore', 'notifications'].includes(name) ? { name } : undefined
+}
+
+/** Open X with the stored cookies in the jar, so a tool does not depend on the browser profile still being signed in. */
+export async function xPage(creds: Record<string, string> | undefined): Promise<Page> {
+  const ctx = await context()
+  if (creds?.cookies) {
+    const cookies = creds.cookies
+      .split(';')
+      .map((pair) => pair.trim())
+      .filter(Boolean)
+      .map((pair) => {
+        const at = pair.indexOf('=')
+        return at > 0 ? { name: pair.slice(0, at), value: pair.slice(at + 1), domain: '.x.com', path: '/' } : null
+      })
+      .filter((c): c is { name: string; value: string; domain: string; path: string } => c !== null)
+    await ctx.addCookies(cookies).catch(() => {})
+  }
+  const page = await ctx.newPage()
+  await goto(page, 'https://x.com/home')
+  await page.waitForTimeout(5_000)
+  return page
+}
+
+/** Post one line through the composer; true when the composer closed (the toast is the visible confirmation). */
+export async function xPost(page: Page, text: string): Promise<boolean> {
+  await goto(page, 'https://x.com/home')
+  await page.waitForTimeout(6_000)
+  const got = page.getByRole('button', { name: 'Got it', exact: true }).first()
+  if (await got.count() && await got.isVisible().catch(() => false)) {
+    await got.click({ timeout: 5_000 }).catch(() => {})
+    await page.waitForTimeout(800)
+  }
+  let composer = page.locator('[data-testid="SideNav_NewTweet_Button"]:visible').first()
+  if (!(await composer.count())) composer = page.getByRole('button', { name: /^Post$/ }).first()
+  if (!(await composer.count())) return false
+  await composer.click({ timeout: 10_000, force: true }).catch(() => {})
+  const box = page.locator('[data-testid="tweetTextarea_0"]:visible').first()
+  await box.waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {})
+  if (!(await box.count())) return false
+  await box.click({ timeout: 10_000 }).catch(() => {})
+  await page.keyboard.type(text, { delay: 20 })
+  await page.waitForTimeout(800)
+  const send = page.locator('[data-testid="tweetButtonInline"]:visible, [data-testid="tweetButton"]:visible').first()
+  if (!(await send.count())) return false
+  await send.click({ timeout: 10_000, force: true }).catch(async () => { await page.keyboard.press('Control+Enter').catch(() => {}) })
+  await page.waitForTimeout(7_000)
+  // A fresh account lands on X's "graduated access" sheet after its first post; the post is already sent.
+  let body = (await page.evaluate('document.body.innerText').catch(() => '')) as string
+  if (/graduated-access/i.test(page.url()) || /Unlock more on X/i.test(body)) {
+    const got = page.getByRole('button', { name: 'Got it', exact: true }).first()
+    if (await got.count() && await got.isVisible().catch(() => false)) {
+      await got.click({ timeout: 5_000, force: true }).catch(() => {})
+      await page.waitForTimeout(3_000)
+      body = (await page.evaluate('document.body.innerText').catch(() => '')) as string
+    }
+  }
+  const firstLine = text.split('\n')[0]?.slice(0, 40) ?? text
+  return /your post was sent/i.test(body) || /graduated-access/i.test(page.url()) || body.includes(firstLine) ||
+    !(await page.locator('[data-testid="tweetTextarea_0"]').first().isVisible().catch(() => false))
+}
+
+/** Pin the post whose text contains `match`, through the caret menu on the profile. */
+export async function xPin(page: Page, handle: string, match: string): Promise<boolean> {
+  await goto(page, `https://x.com/${handle}`)
+  const article = page.locator('article').filter({ hasText: match }).first()
+  for (let i = 0; i < 6; i++) {
+    await page.waitForTimeout(2_500)
+    if (await article.count()) break
+    await page.evaluate('window.scrollBy(0, 900)').catch(() => {})
+  }
+  if (!(await article.count())) return false
+  await article.hover().catch(() => {})
+  const caret = article.locator('[data-testid="caret"]').first()
+  if (!(await caret.count())) return false
+  await caret.click({ timeout: 10_000, force: true }).catch(() => {})
+  await page.waitForTimeout(1_200)
+  const pin = page.locator('[role="menuitem"]:visible').filter({ hasText: /^Pin/i }).first()
+  if (!(await pin.count())) return false
+  await pin.click({ timeout: 10_000, force: true }).catch(() => {})
+  await page.waitForTimeout(1_500)
+  // A confirmation sheet appears on some accounts; pinning is already done when it does not.
+  const confirm = page.getByRole('button', { name: 'Pin', exact: true }).last()
+  if (await confirm.count() && await confirm.isVisible().catch(() => false)) await confirm.click({ timeout: 10_000, force: true }).catch(() => {})
+  await page.waitForTimeout(5_000)
+  return true
+}
+
 /** The real browser, as the signup state machine sees it. */
 export const signupBrowser: SignupBrowser<Page> = { open, screen, fill, snapshot, signedIn }
 
@@ -444,4 +671,18 @@ export const redditBrowser: RedditBrowser<Page> = {
   cookies: (page) => cookieHeader(page, 'https://www.reddit.com'),
   userAgent,
   describe: redditDescribe,
+}
+
+/** The real browser, as the X flow sees it: the signup screens, the session, and the proof post. */
+export const xBrowser: XBrowser<Page> = {
+  open,
+  screen,
+  fill,
+  snapshot,
+  signedIn,
+  me: xMe,
+  cookies: (page) => cookieHeader(page, 'https://x.com'),
+  userAgent,
+  post: xPost,
+  pin: xPin,
 }

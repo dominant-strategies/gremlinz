@@ -11,6 +11,7 @@
  */
 import { listMessages, readMessage } from './agentmail.js'
 import { listReceived, readReceived } from './resend.js'
+import { listAtomic, readAtomic } from './atomic.js'
 
 /** Credentials as social.json stores them: flat strings, with `provider` naming the reader. */
 export interface MailCredential {
@@ -20,6 +21,11 @@ export interface MailCredential {
   inboxId?: string
   /** Resend's inbound subdomain (`<team>.resend.app`). */
   domain?: string
+  /** Atomic Mail's session JWT, which mints the short-lived capability. */
+  session?: string
+  /** Atomic Mail's service roots, when a test points somewhere else. */
+  authUrl?: string
+  apiUrl?: string
 }
 
 /** A message summary: enough for a list, and enough to find a code in the subject. */
@@ -42,11 +48,13 @@ export interface MailBody {
 
 /** Resend keys start `re_`; older records predate the `provider` field, so the key's shape is the second signal. */
 const usesResend = (creds: MailCredential): boolean => creds.provider === 'resend' || /^re_/.test(creds.apiKey ?? '')
+const usesAtomic = (creds: MailCredential): boolean => creds.provider === 'atomicmail'
 
 const token = (creds: MailCredential) => ({ base: '', auth: () => creds.apiKey! })
 
 /** Newest first, for the address the binding claims. */
 export async function listMail(creds: MailCredential, address: string, limit = 20): Promise<MailMessage[]> {
+  if (usesAtomic(creds)) return listAtomic(creds, limit)
   if (usesResend(creds)) return listReceived(creds.apiKey!, address, limit)
   const messages = await listMessages(token(creds), address, limit)
   return messages.map((m) => ({ id: m.message_id, from: m.from, to: m.to, subject: m.subject, preview: m.preview, timestamp: m.timestamp }))
@@ -54,6 +62,7 @@ export async function listMail(creds: MailCredential, address: string, limit = 2
 
 /** One message in full; `id` is what listing returned. */
 export async function readMail(creds: MailCredential, address: string, id: string): Promise<MailBody> {
+  if (usesAtomic(creds)) return readAtomic(creds, id)
   if (usesResend(creds)) return readReceived(creds.apiKey!, id)
   return readMessage(token(creds), address, id)
 }

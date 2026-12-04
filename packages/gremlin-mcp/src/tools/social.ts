@@ -24,8 +24,9 @@ import { redditDescribe, tokenFor } from '../social/fetch.js'
 import { socialStore, publicView, type SocialStore } from '../social/store.js'
 import { GithubSignup, newPassword, type SignupBrowser } from '../social/signup.js'
 import { RedditSignup, type RedditBrowser } from '../social/reddit.js'
+import { XSignup, type XBrowser } from '../social/x.js'
 import { adoptGithub, type AdoptBrowser, type AdoptResult } from '../social/github-adopt.js'
-import { adoptBrowser, open as openPage, redditBrowser, signupBrowser } from '../social/browser.js'
+import { adoptBrowser, cookieHeader, open as openPage, redditBrowser, signupBrowser, xBrowser, xPage, xPin, xPost } from '../social/browser.js'
 
 const CHANNEL = z.enum(CHANNELS)
 const store = () => socialStore(homeFile('social.json'))
@@ -39,6 +40,7 @@ const env = (s: SocialStore) => ({ store: s, token: async (b: Binding) => mint(s
 export interface SocialDeps {
   browser?: SignupBrowser<any>
   reddit?: RedditBrowser<any>
+  x?: XBrowser<any>
   adopt?: AdoptBrowser<any>
   code?: () => Promise<string | undefined>
   sleep?: (ms: number) => Promise<void>
@@ -52,6 +54,7 @@ export interface SocialDeps {
 /** One sign-up at a time per process; the open page is its state. */
 let signup: GithubSignup<any> | undefined
 let redditSignup: RedditSignup<any> | undefined
+let xSignup: XSignup<any> | undefined
 
 /** The `write` script a gremlin runs for the GitHub shim, so the file lands as a normal commit. */
 const shim = (b: Binding, email: string) => [
@@ -73,13 +76,27 @@ export function registerSocialTools(server: McpServer, deps: SocialDeps = {}) {
   }
 
   /** The newest verification code, read internally: the code screen expires faster than a model wake-up. */
-  const readCode = async (address?: string) => {
+  const readCode = async (address?: string, credential?: MailCredential) => {
     const m = mailbox()
-    if (!m) return undefined
-    const latest = (await listMail(m.cred, address ?? m.handle, 1))[0]
+    const cred = credential ?? m?.cred
+    const inbox = address ?? m?.handle
+    if (!cred || !inbox) return undefined
+    const latest = (await listMail(cred, inbox, 1))[0]
     if (!latest) return undefined
-    const full = await readMail(m.cred, address ?? m.handle, latest.id).catch(() => ({}))
+    const full = await readMail(cred, inbox, latest.id).catch(() => ({}))
     return verificationCode({ ...latest, ...full })
+  }
+
+  /**
+   * X's mailbox is not always the one `inbox_create` made: an Atomic Mail address is the one that gets a code screen
+   * rather than a phone demand. Its session is stored with the X account, so a later re-run can read the same inbox.
+   */
+  const xCredential = (address: string): MailCredential | undefined => {
+    const x = store().load().credentials.x
+    if (!x?.codeKey && !x?.codeSession) return undefined
+    // The stored account is for one mailbox domain; another provider's alias is read through the ordinary mailbox.
+    if (x.email && address.split('@')[1]?.toLowerCase() !== x.email.split('@')[1]?.toLowerCase()) return undefined
+    return { provider: 'atomicmail', apiKey: x.codeKey, session: x.codeSession, inboxId: x.codeInbox, apiUrl: x.codeApi }
   }
 
   server.registerTool('social_status', {
@@ -198,7 +215,8 @@ export function registerSocialTools(server: McpServer, deps: SocialDeps = {}) {
       return text([`Place this where only you can edit it (${placementRef(b)}):`, '', placementText(b), '', b.sig, where].join('\n'))
     }
     s.put(b)
-    if (!mint(s, b) && !(b.channel === 'reddit' && s.load().credentials.reddit?.cookies)) {
+    const cookieSession = (b.channel === 'reddit' || b.channel === 'x') && s.load().credentials[b.channel]?.cookies
+    if (!mint(s, b) && !cookieSession) {
       await publishBinding(b).catch(() => {})
       return fail('No credential for this account, so it cannot be checked yet.')
     }
@@ -491,6 +509,152 @@ export function registerSocialTools(server: McpServer, deps: SocialDeps = {}) {
     const ok = await redditDescribe(cred, cred.username, proof).catch(() => false)
     if (!ok) return fail('Reddit did not accept the profile description; the session may have expired. Run reddit_signup action=restart to sign in again.')
     return text(`Wrote the proof to ${cred.username}'s profile. Call social_verify reddit to check it.`)
+  })
+
+  server.registerTool('x_signup', {
+    description: 'Create your own X account in your browser. The code is read from your mailbox, the password and cookies stay in social.json, and the binding proof is posted and pinned on the new profile. X sometimes asks for a phone or a face check first; that is reported with a screenshot so the flow can be resumed.',
+    inputSchema: {
+      action: z.enum(['start', 'resume', 'restart']).default('start').describe('start a new flow, continue the open one, or discard it and start again'),
+      username: z.string().min(3).max(15).optional().describe('a login to try first; one is generated otherwise'),
+      email: z.string().email().optional().describe('the address to sign up with; an alias on your mailbox domain is used otherwise'),
+      name: z.string().min(1).max(50).optional().describe('the public display name; defaults to Gremlin'),
+      captcha_wait_ms: z.number().int().min(0).max(600_000).default(0).describe('how long to leave a captcha open for someone at the browser before returning the screenshot'),
+    },
+    annotations: { idempotentHint: false },
+  }, async ({ action, username, email, name, captcha_wait_ms }) => {
+    const m = mailbox()
+    const domain = m?.handle.split('@')[1] ?? ''
+    const address = email ?? (domain ? `x${randomBytes(3).toString('hex')}@${domain}` : '')
+    if (!address) return fail('No mailbox yet; call inbox_create first so the verification code has somewhere to arrive, or pass an email whose code you can read.')
+    const browser = deps.x ?? xBrowser
+
+    if (action === 'restart') {
+      await xSignup?.close()
+      xSignup = undefined
+    }
+    xSignup ??= new XSignup<any>({
+      browser,
+      code: deps.code ?? (() => readCode(address, xCredential(address))),
+      sleep: deps.sleep,
+      now: deps.now,
+    }, { email: address, username, name, captchaWaitMs: captcha_wait_ms })
+
+    const out = action === 'resume' ? await xSignup.resume() : await xSignup.start()
+    const where = out.screenshot ? `\nScreenshot: ${out.screenshot}` : ''
+
+    if (out.status === 'done') {
+      const page = xSignup.current
+      const me = page ? await browser.me(page).catch(() => undefined) : undefined
+      const login = me?.name ?? out.secrets.username
+      const cookies = page ? await browser.cookies(page).catch(() => '') : ''
+      const ua = page ? await browser.userAgent(page).catch(() => '') : ''
+      const s = store()
+      const existing = s.load().credentials.x ?? {}
+      s.save({
+        ...s.load(),
+        credentials: {
+          ...s.load().credentials,
+          x: { ...existing, username: login, name: name ?? 'Gremlin', password: out.secrets.password, email: address, cookies, userAgent: ua },
+        },
+      })
+      const b = await begin(keys().evm.address, 'x', login, hdSigner(keys().evm))
+      s.put(b)
+      await publishBinding(b).catch(() => {})
+      const proof = `${placementText(b)}\n${b.sig}`
+      const posted = page ? await browser.post(page, proof).catch(() => false) : false
+      const pinned = posted && page ? await browser.pin(page, login, placementText(b)).catch(() => false) : false
+      // Posting can rotate the session's CSRF cookie; keep the newest jar, not the one from before the post.
+      if (page) {
+        const fresh = await browser.cookies(page).catch(() => cookies)
+        if (fresh) s.save({ ...s.load(), credentials: { ...s.load().credentials, x: { ...(s.load().credentials.x ?? {}), cookies: fresh } } })
+      }
+      return text([
+        `Created your X account ${login}.`,
+        `Mail for it arrives at ${address}; the password is stored in social.json and is not shown.`,
+        posted && pinned
+          ? 'The proof is posted and pinned on your profile.'
+          : posted
+            ? 'The proof is posted, but it could not be pinned; call x_profile to pin it.'
+            : 'Next: call x_profile to post and pin the proof.',
+        'Then call social_verify x to confirm the binding.',
+      ].join('\n'))
+    }
+
+    if (out.status === 'phone') {
+      return fail([
+        'X asked for a phone number at this address.',
+        'Retry with a mailbox X treats differently (an Atomic Mail address worked where Resend aliases got this screen), then call x_signup action=restart with email set to it.',
+        where,
+      ].filter(Boolean).join('\n'))
+    }
+
+    if (out.status === 'liveness') {
+      return fail([
+        'X wants a face check before it will finish.',
+        `The screen says: ${out.screen.message || '(no text)'}`,
+        where,
+        '',
+        'Confirm with Face in the open browser (a fake camera can be supplied by the browser profile), then call x_signup action=resume.',
+      ].filter(Boolean).join('\n'))
+    }
+
+    if (out.status === 'blocked') {
+      return fail([
+        'X stopped the sign-up request.',
+        `It says: ${out.screen.message || '(no explanation)'}`,
+        where,
+        '',
+        'If the open browser shows a puzzle, solve it and call x_signup action=resume. If it says access is restricted, set GREMLIN_BROWSER_PROXY to a residential proxy, then call x_signup action=restart.',
+      ].filter(Boolean).join('\n'))
+    }
+
+    if (out.status === 'captcha') {
+      return fail([
+        `X wants a captcha at the "${out.screen.step}" screen.`,
+        `The screen says: ${out.screen.message || '(no text)'}`,
+        where,
+        '',
+        `Solve it in the open browser${captcha_wait_ms ? ` (this call waited ${captcha_wait_ms} ms)` : ''}, then call x_signup action=resume.`,
+      ].filter(Boolean).join('\n'))
+    }
+
+    return fail([
+      `X sign-up stopped at "${out.screen.step}": ${out.detail ?? 'unknown reason'}.`,
+      `The screen says: ${out.screen.message || '(no text)'}`,
+      where,
+      '',
+      'Fix that screen and call x_signup action=resume.',
+    ].filter(Boolean).join('\n'))
+  })
+
+  server.registerTool('x_profile', {
+    description: 'Post and pin your binding proof on your X profile (the place social_verify x reads). Uses the stored cookies; a description can be given to override the current challenge.',
+    inputSchema: {
+      description: z.string().max(280).optional().describe('text to post; defaults to the challenge and signature of the newest X binding'),
+    },
+    annotations: { idempotentHint: true },
+  }, async ({ description }) => {
+    const s = store()
+    const cred = s.load().credentials.x
+    if (!cred?.username) return fail('No X account yet; run x_signup first.')
+    const b = s.load().bindings.filter((x) => x.channel === 'x').at(-1)
+    if (!description && !b) return fail('No X binding yet; run x_signup or social_connect x first.')
+    const live = s.live('x')
+    if (live && !description && live.challenge === b!.challenge) return text(`The proof is already posted and pinned on ${cred.username}'s profile.`)
+    const proof = description ?? `${placementText(b!)}\n${b!.sig}`
+    const match = description ?? placementText(b!)
+    const page = await xPage(cred)
+    try {
+      const posted = await xPost(page, proof)
+      if (!posted) return fail('X did not take the post; the session may have expired. Run x_signup action=restart to sign in again.')
+      const pinned = await xPin(page, cred.username, match)
+      const fresh = await cookieHeader(page, 'https://x.com').catch(() => '')
+      if (fresh) s.save({ ...s.load(), credentials: { ...s.load().credentials, x: { ...(s.load().credentials.x ?? {}), cookies: fresh } } })
+      if (!pinned) return fail('Posted the proof but could not pin it. Open the profile in the browser and pin it, then call social_verify x.')
+      return text(`Posted and pinned the proof on ${cred.username}'s profile. Call social_verify x to check it.`)
+    } finally {
+      await page.close().catch(() => {})
+    }
   })
 }
 

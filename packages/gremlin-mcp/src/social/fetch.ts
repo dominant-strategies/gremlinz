@@ -25,6 +25,10 @@ const get = async (url: string, headers: Record<string, string>): Promise<Respon
 
 const bearer = (t: Token) => ({ authorization: `Bearer ${t.auth()}` })
 
+/** One cookie from a stored header. */
+const cookieValue = (header: string | undefined, name: string): string | undefined =>
+  header?.split(';').map((s) => s.trim()).find((s) => s.startsWith(`${name}=`))?.slice(name.length + 1)
+
 /** GitHub: the login (and numeric id) the token answers for. */
 export async function githubWhoami(t: Token): Promise<ChannelIdentity | null> {
   try {
@@ -69,6 +73,172 @@ export async function xAnswer(t: Token, me: ChannelIdentity | null): Promise<Cha
   } catch { return {} }
 }
 
+// ── X with the gremlin's own browser cookies ────────────────────────────────────────────────────────────────────
+//
+// X's developer API is closed to a fresh account, but the web session is not: the same GraphQL endpoints the logged-in
+// page calls answer a plain fetch when the cookie jar, the public web bearer and the session's CSRF token ride along.
+// The cookie `twid` names the account the session belongs to, so a handle is claimed only when the profile's numeric id
+// matches it — the cookie answers the whoami, the GraphQL answer merely names the handle.
+
+/** The public web bearer every logged-in page ships (not an account credential; it is the same for everyone). */
+export const X_BEARER = 'AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA'
+
+/** Query ids move when X rebuilds its bundles; they are the only versioned part of the web API. */
+const X_QUERIES = {
+  user: {
+    id: 'AMIBMjtxEEATh4z8V9GtRg',
+    features: {
+      hidden_profile_subscriptions_enabled: true,
+      profile_label_improvements_pcf_label_in_post_enabled: true,
+      responsive_web_profile_redirect_enabled: true,
+      rweb_tipjar_consumption_enabled: false,
+      verified_phone_label_enabled: false,
+      subscriptions_verification_info_is_identity_verified_enabled: true,
+      subscriptions_verification_info_verified_since_enabled: true,
+      highlights_tweets_tab_ui_enabled: true,
+      responsive_web_twitter_article_notes_tab_enabled: true,
+      subscriptions_feature_can_gift_premium: false,
+      creator_subscriptions_tweet_preview_api_enabled: true,
+      responsive_web_graphql_timeline_navigation_enabled: true,
+    },
+    toggles: { withPayments: false, withAuxiliaryUserLabels: true },
+  },
+  timeline: {
+    id: 'ZFKu1DFS63hgrkLzR3Hsdw',
+    features: {
+      rweb_video_screen_enabled: false,
+      rweb_cashtags_enabled: true,
+      profile_label_improvements_pcf_label_in_post_enabled: true,
+      responsive_web_profile_redirect_enabled: true,
+      rweb_tipjar_consumption_enabled: false,
+      verified_phone_label_enabled: false,
+      creator_subscriptions_tweet_preview_api_enabled: true,
+      responsive_web_graphql_timeline_navigation_enabled: true,
+      premium_content_api_read_enabled: false,
+      communities_web_enable_tweet_community_results_fetch: true,
+      c9s_tweet_anatomy_moderator_badge_enabled: true,
+      responsive_web_grok_analyze_button_fetch_trends_enabled: false,
+      responsive_web_grok_analyze_post_followups_enabled: true,
+      rweb_cashtags_composer_attachment_enabled: true,
+      responsive_web_jetfuel_frame: true,
+      rweb_sports_post_context_enabled: false,
+      x_elections_post_context_enabled: true,
+      responsive_web_grok_share_attachment_enabled: true,
+      responsive_web_grok_annotations_enabled: true,
+      articles_preview_enabled: true,
+      responsive_web_edit_tweet_api_enabled: true,
+      rweb_conversational_replies_downvote_enabled: false,
+      graphql_is_translatable_rweb_tweet_is_translatable_enabled: true,
+      view_counts_everywhere_api_enabled: true,
+      longform_notetweets_consumption_enabled: true,
+      responsive_web_twitter_article_tweet_consumption_enabled: true,
+      content_disclosure_indicator_enabled: true,
+      content_disclosure_ai_generated_indicator_enabled: true,
+      responsive_web_grok_show_grok_translated_post: true,
+      responsive_web_grok_analysis_button_from_backend: true,
+      post_ctas_fetch_enabled: true,
+      freedom_of_speech_not_reach_fetch_enabled: true,
+      standardized_nudges_misinfo: true,
+      tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled: true,
+      longform_notetweets_rich_text_read_enabled: true,
+      longform_notetweets_inline_media_enabled: false,
+      responsive_web_nested_quote_preview_enabled: true,
+      responsive_web_grok_image_annotation_enabled: true,
+      responsive_web_grok_imagine_annotation_enabled: true,
+      responsive_web_made_on_x_label_enabled: false,
+      responsive_web_grok_community_note_auto_translation_is_enabled: true,
+      responsive_web_enhance_cards_enabled: false,
+    },
+    toggles: { withPayments: false, withArticlePlainText: false },
+  },
+} as const
+
+/** The web host the page talks to, so tests can point it at a local server. */
+const xWeb = () => process.env.GREMLIN_X_WEB ?? 'https://x.com'
+
+/** The session's own headers; the CSRF token is the `ct0` cookie, and the bearer is the public one. */
+function xHeaders(creds: Record<string, string>): Record<string, string> | undefined {
+  const cookies = creds.cookies
+  if (!cookies) return undefined
+  const csrf = cookieValue(cookies, 'ct0')
+  if (!csrf) return undefined
+  return {
+    accept: '*/*',
+    'content-type': 'application/json',
+    cookie: cookies,
+    authorization: `Bearer ${X_BEARER}`,
+    'x-csrf-token': csrf,
+    'x-twitter-active-user': 'yes',
+    'x-twitter-auth-type': 'OAuth2Session',
+    'x-twitter-client-language': 'en',
+    referer: 'https://x.com/',
+    ...(creds.userAgent ? { 'user-agent': creds.userAgent } : {}),
+  }
+}
+
+async function xGraphql(query: { id: string; features: unknown; toggles: unknown }, name: string, variables: unknown, headers: Record<string, string>): Promise<any | null> {
+  const q = new URLSearchParams({
+    variables: JSON.stringify(variables),
+    features: JSON.stringify(query.features),
+    fieldToggles: JSON.stringify(query.toggles),
+  })
+  try {
+    const r = await fetch(`${xWeb()}/i/api/graphql/${query.id}/${name}?${q}`, { headers, redirect: 'follow' })
+    if (!r.ok) return null
+    return await r.json()
+  } catch { return null }
+}
+
+/** The account id the session belongs to (`twid` is `u=<numeric id>`, URL-encoded). */
+function xSessionId(creds: Record<string, string>): string | undefined {
+  const twid = cookieValue(creds.cookies, 'twid')
+  if (!twid) return undefined
+  try {
+    return /(?:^|[?&])u=(\d+)/.exec(decodeURIComponent(twid))?.[1]
+  } catch { return undefined }
+}
+
+/** The handle the browser's session owns, read from the web GraphQL with the stored cookies. */
+export async function xWhoamiWithCreds(creds: Record<string, string> | undefined, handle: string): Promise<ChannelIdentity | null> {
+  if (!creds?.cookies) return null
+  const headers = xHeaders(creds)
+  const session = xSessionId(creds)
+  if (!headers || !session) return null
+  const out = await xGraphql(X_QUERIES.user, 'UserByScreenName', { screen_name: handle, withGrokTranslatedBio: true }, headers)
+  const result = out?.data?.user?.result
+  if (!result?.rest_id || String(result.rest_id) !== session) return null
+  const screen = result.core?.screen_name
+  return screen ? { handle: screen, id: String(result.rest_id) } : null
+}
+
+/** Every tweet text in a timeline payload, wherever X nested it. */
+function tweetTexts(node: unknown, out: string[] = []): string[] {
+  if (!node || typeof node !== 'object') return out
+  if (Array.isArray(node)) { for (const x of node) tweetTexts(x, out); return out }
+  const record = node as Record<string, unknown>
+  const legacy = record.legacy as { full_text?: unknown } | undefined
+  if (typeof legacy?.full_text === 'string') out.push(legacy.full_text)
+  const note = record.note_tweet as { note_tweet_results?: { result?: { text?: unknown } } } | undefined
+  const noteText = note?.note_tweet_results?.result?.text
+  if (typeof noteText === 'string') out.push(noteText)
+  for (const value of Object.values(record)) tweetTexts(value, out)
+  return out
+}
+
+/** The account's own recent posts, read through the web GraphQL; the proof is the one carrying `@@`. */
+export async function xAnswerWithCreds(creds: Record<string, string> | undefined, me: ChannelIdentity | null): Promise<ChannelAnswer> {
+  if (!creds?.cookies || !me?.id) return {}
+  const headers = xHeaders(creds)
+  if (!headers) return {}
+  const out = await xGraphql(X_QUERIES.timeline, 'UserOriginalsTimeline', {
+    userId: me.id, count: 20, includePromotedContent: true, withQuickPromoteEligibilityTweetFields: true, withVoice: true,
+  }, headers)
+  const texts = [...new Set(tweetTexts(out?.data ?? out))]
+  if (texts.length === 0) return {}
+  // Every post is offered: an older proof carries a different nonce, so only this binding's line can match.
+  return { text: texts.join('\n') }
+}
+
 /** Reddit: the profile body carries the name the account belongs to, and the about text. */
 export async function redditAnswer(creds: Record<string, string> | undefined, b: Binding, t?: Token): Promise<ChannelAnswer> {
   try {
@@ -87,10 +257,6 @@ export async function redditAnswer(creds: Record<string, string> | undefined, b:
     return sub && sub.display_name ? { body: JSON.stringify({ subreddit: sub }) } : {}
   } catch { return {} }
 }
-
-/** One cookie from a stored header. */
-const cookieValue = (header: string | undefined, name: string): string | undefined =>
-  header?.split(';').map((s) => s.trim()).find((s) => s.startsWith(`${name}=`))?.slice(name.length + 1)
 
 /**
  * Write the Reddit profile's public description through the mutation the settings page uses. The stored cookies are

@@ -7,7 +7,7 @@
  */
 import { boardPost } from '../board.js'
 import { verify, type Binding, type ChannelIdentity, type Verifiers } from '@gremlins/hatch'
-import { domainHasMx, githubAnswer, githubWhoami, nip05Name, redditAnswer, xAnswer, xWhoami, type Token } from './fetch.js'
+import { domainHasMx, githubAnswer, githubWhoami, nip05Name, redditAnswer, xAnswer, xAnswerWithCreds, xWhoami, xWhoamiWithCreds, type Token } from './fetch.js'
 import type { SocialStore } from './store.js'
 
 const DAY = 24 * 60 * 60_000
@@ -38,6 +38,17 @@ async function verdict(env: CheckEnv, b: Binding) {
     const t = await env.token(b).catch(() => undefined)
     const answer = await redditAnswer(env.store.load().credentials.reddit, b, t)
     return verify({ domainHasMx: false, answer: () => answer, nip05Name: () => null }, b, { handle: b.handle })
+  }
+  if (b.channel === 'x') {
+    // X's developer API is closed to a fresh account, so the usual proof is the web session itself: the stored cookies
+    // answer GraphQL, and `twid` says which account they belong to. A token is used when the gremlin has one.
+    const creds = env.store.load().credentials.x
+    if (creds?.cookies) {
+      const me = await xWhoamiWithCreds(creds, b.handle)
+      if (!me) return { ok: false as const, reason: 'the stored cookies no longer sign in' }
+      const answer = await xAnswerWithCreds(creds, me)
+      return verify({ domainHasMx: false, answer: () => answer, nip05Name: () => null }, b, { handle: me.handle, id: me.id })
+    }
   }
   const t = await env.token(b)
   if (!t) return { ok: false as const, reason: 'the stored credentials no longer sign in' }
