@@ -123,23 +123,33 @@ export interface AtomicAccount {
  * the service's 5–21 character rule.
  */
 export async function atomicRegister(authUrl = AUTH, apiUrl = API): Promise<AtomicAccount> {
-  const username = `gremlin${randomBytes(3).toString('hex')}`
-  const challengeResponse = await post(`${authUrl}/api/v1/challenge`)
-  if (!challengeResponse.ok) throw new Error(`atomic challenge ${challengeResponse.status}`)
-  const challengeJwt = bearer(challengeResponse)
-  const claims = JSON.parse(Buffer.from(challengeJwt.split('.')[1] ?? '', 'base64url').toString()) as { jti?: string; difficulty?: number }
-  if (!claims.jti || typeof claims.difficulty !== 'number') throw new Error('atomic challenge malformed')
-  const { powHex, nonce } = await solve(claims.jti, claims.difficulty, DEFAULT_SALT)
-  const r = await post(`${authUrl}/api/v1/session`, {
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${challengeJwt}` },
-    body: JSON.stringify({ powHex, nonce, username }),
-  })
-  if (!r.ok) throw new Error(`atomic signup ${r.status}`)
-  const sessionJwt = bearer(r)
-  const body = await r.json().catch(() => ({})) as { apiKey?: string; inboxId?: string; inbox?: string }
-  if (!sessionJwt || !body.apiKey) throw new Error('atomic signup returned no api key')
-  sessions.set(body.apiKey, { jwt: sessionJwt, until: decodeExpiry(sessionJwt) || Date.now() + 9 * 60_000 })
-  return { inboxId: body.inboxId ?? body.inbox ?? username, apiKey: body.apiKey, session: sessionJwt, authUrl, apiUrl }
+  let conflict = ''
+  // A generated name can collide with an existing inbox; the service answers 409, so ask for another name.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const username = `gremlin${randomBytes(3).toString('hex')}`
+    const challengeResponse = await post(`${authUrl}/api/v1/challenge`)
+    if (!challengeResponse.ok) throw new Error(`atomic challenge ${challengeResponse.status}`)
+    const challengeJwt = bearer(challengeResponse)
+    const claims = JSON.parse(Buffer.from(challengeJwt.split('.')[1] ?? '', 'base64url').toString()) as { jti?: string; difficulty?: number }
+    if (!claims.jti || typeof claims.difficulty !== 'number') throw new Error('atomic challenge malformed')
+    const { powHex, nonce } = await solve(claims.jti, claims.difficulty, DEFAULT_SALT)
+    const r = await post(`${authUrl}/api/v1/session`, {
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${challengeJwt}` },
+      body: JSON.stringify({ powHex, nonce, username }),
+    })
+    if (r.status === 409) {
+      conflict = `atomic signup 409: ${(await r.text().catch(() => '')).slice(0, 200)}`
+      await sleep(1_500)
+      continue
+    }
+    if (!r.ok) throw new Error(`atomic signup ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}`)
+    const sessionJwt = bearer(r)
+    const body = await r.json().catch(() => ({})) as { apiKey?: string; inboxId?: string; inbox?: string }
+    if (!sessionJwt || !body.apiKey) throw new Error('atomic signup returned no api key')
+    sessions.set(body.apiKey, { jwt: sessionJwt, until: decodeExpiry(sessionJwt) || Date.now() + 9 * 60_000 })
+    return { inboxId: body.inboxId ?? body.inbox ?? username, apiKey: body.apiKey, session: sessionJwt, authUrl, apiUrl }
+  }
+  throw new Error(conflict || 'atomic signup conflicted')
 }
 
 /** Trade the session for a capability. `retry-after` is honoured once; Atomic Mail rate-limits aggressively. */

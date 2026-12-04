@@ -12,6 +12,8 @@ let apiUrl = ''
 const hits: string[] = []
 /** How many signup attempts the fake service refuses before accepting. */
 let rateLimitSignup = 0
+/** How many generated names the fake service says already exist. */
+let conflictSignup = 0
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -26,6 +28,11 @@ beforeAll(async () => {
       req.on('end', () => {
         const parsed = JSON.parse(body) as { apiKey?: string; powHex?: string; nonce?: string; username?: string }
         if (typeof parsed.username === 'string') {
+          if (conflictSignup > 0) {
+            conflictSignup--
+            res.writeHead(409).end('inbox exists')
+            return
+          }
           if (rateLimitSignup > 0) {
             rateLimitSignup--
             res.writeHead(429, { 'retry-after': '0' }).end()
@@ -98,6 +105,14 @@ describe('Atomic Mail', () => {
   it('reads one message in full', async () => {
     const body = await readMail(creds(), 'gremlin@atomicmail.ai', 'm1')
     expect(body.text).toContain('482913')
+  })
+
+  it('tries another name when the service says the inbox exists', async () => {
+    hits.length = 0
+    conflictSignup = 1
+    const account = await atomicRegister(authUrl)
+    expect(account.apiKey).toBe('key-new')
+    expect(hits.filter((hit) => hit === 'POST /api/v1/challenge')).toHaveLength(2)
   })
 
   it('retries a rate-limited inbox creation once the service allows it', async () => {
